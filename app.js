@@ -175,13 +175,13 @@
   const draftKey = form => S.name + '|' + form + '|' + new Date(now().getTime() - 4 * 3600e3).toDateString();
   // dòng "đã lưu nháp" + nút Lưu tạm dưới mỗi báo cáo. Nháp nằm trong máy, tắt app mở lại vẫn còn (tới 4 giờ sáng hôm sau).
   function draftBar(saveNow) {
-    const at = h('span', { class: 'hint', text: 'Điền tới đâu app tự lưu tới đó, thoát ra vào lại vẫn còn.' });
+    const at = h('span', { class: 'hint', text: 'App tự lưu nháp, thoát ra vẫn còn.' });
     const btn = h('button', { type: 'button', class: 'btn ghost', onclick: async () => {
       btn.disabled = true;
       const ok = await saveNow();
       btn.disabled = false;
-      if (ok === undefined) return toast('Chưa lưu được nháp trên máy này. Đừng thoát app, gửi luôn nếu được.', true);
-      toast('Đã lưu tạm. Lúc nào vào lại cũng điền tiếp được.');
+      if (ok === undefined) return toast('Không lưu được nháp. Đừng thoát app, gửi luôn nếu được.', true);
+      toast('Đã lưu nháp.');
       viewHome('back');
     } }, 'Lưu tạm, điền tiếp sau');
     const bar = h('div', { class: 'draftbar' }, at, btn);
@@ -337,7 +337,7 @@
     const lim = (onForm() ? IDLE_FORM_MIN : IDLE_MIN) * 60000, left = lastActive + lim - Date.now();
     if (left > 0 || upPending.size) { idleTimer = setTimeout(idleCheck, Math.max(left, 30000)); return; }
     logout();
-    toast(`Đã tự đăng xuất sau ${lim / 60000} phút không dùng${lim > IDLE_MIN * 60000 ? ' (bản nháp vẫn còn, đăng nhập lại là điền tiếp)' : ''}`);
+    toast(`Đã tự đăng xuất sau ${lim / 60000} phút không dùng${lim > IDLE_MIN * 60000 ? ' (nháp vẫn còn)' : ''}`);
   }
   function bumpIdle() { lastActive = Date.now(); idleCheck(); }
   ['pointerdown', 'keydown'].forEach(ev => document.addEventListener(ev, bumpIdle, { passive: true }));
@@ -938,6 +938,7 @@
 
   // Gửi thông báo mới, hoặc sửa thông báo ed (người đăng / chủ quán). Ảnh đang tải dở thì gửi chữ trước, ảnh tự gắn vào sau.
   function viewPostNotice(ed) {
+    if (!ed || !ed.id) ed = null; // mở từ menu: đối số là sự kiện bấm, không phải thông báo cần sửa
     const F = { tag: ed ? normTag(ed.tag) : '', photos: {}, renotify: false, removePhoto: false };
     const title = h('input', { type: 'text', maxlength: 120, placeholder: 'Ví dụ: Đổi giờ họp tuần này', 'aria-label': 'Tiêu đề', value: ed ? ed.title : '' });
     const body = h('textarea', { maxlength: 3000, placeholder: 'Nội dung chi tiết (không bắt buộc)', 'aria-label': 'Nội dung', style: 'min-height:140px' });
@@ -959,7 +960,7 @@
       const ik = ed.id + '|' + ed.title + '|' + (ed.edited || '');
       (NOTICE_IMG[ik] ? Promise.resolve(NOTICE_IMG[ik]) : api('noticeImg', { id: ed.id }).then(d => (NOTICE_IMG[ik] = d)))
         .then(d => { if (alive(cur)) cur.replaceChildren(h('img', { src: d.data, alt: 'Ảnh đang dùng' })); })
-        .catch(() => { if (alive(cur)) cur.replaceChildren(h('p', { class: 'hint', text: 'Có 1 ảnh đính kèm (chưa tải được để xem).' })); });
+        .catch(() => { if (alive(cur)) cur.replaceChildren(h('p', { class: 'hint', text: 'Có 1 ảnh, chưa tải được.' })); });
     }
     const showPhotos = () => { if (cur) { cur.hidden = !hadImg(); photosWrap.hidden = hadImg(); } };
     const drawPick = () => (showPhotos(), pickRow.replaceChildren(
@@ -977,7 +978,7 @@
     title.addEventListener('input', check);
     const sw = h('span', { class: 'sw', role: 'switch', 'aria-checked': 'false' });
     const swRow = ed ? h('label', { class: 'swrow', onclick: e => { e.preventDefault(); F.renotify = !F.renotify; sw.classList.toggle('on', F.renotify); sw.setAttribute('aria-checked', String(F.renotify)); } },
-      h('span', null, 'Báo lại cho cả quán', h('small', { text: 'Bật: cả quán thấy "Mới" lại và nhận thông báo. Tắt: chỉ sửa, không làm phiền ai.' })), sw) : '';
+      h('span', null, 'Báo lại cho cả quán', h('small', { text: 'Cả quán thấy "Mới" lại và nhận thông báo đẩy.' })), sw) : '';
     const label = ed ? 'Lưu thay đổi' : 'Gửi cho cả quán';
     const submit = h('button', { class: 'btn', onclick: async () => {
       submit.disabled = true;
@@ -991,10 +992,10 @@
           : await api('postNotice', pay);
         setNotices(r.notices);
         if (later) {
-          toast(ed ? 'Đã lưu · ảnh đang tải, xong sẽ tự gắn vào' : 'Đã gửi · ảnh đang tải, xong sẽ tự gắn vào');
+          toast(ed ? 'Đã lưu · ảnh đang tải' : 'Đã gửi · ảnh đang tải');
           upPending.get(later.file).then(id => api('noticePhoto', { id: r.id, photo: id }))
             .then(x => { setNotices(x.notices); toast('Đã gắn ảnh vào thông báo "' + title.value.trim().slice(0, 30) + '"'); })
-            .catch(() => toast('Ảnh của thông báo chưa tải lên được. Mở thông báo → Sửa để thêm lại ảnh.', true));
+            .catch(() => toast('Ảnh chưa tải lên được. Mở thông báo → Sửa để thêm lại.', true));
         } else toast(ed ? 'Đã lưu thông báo' : 'Đã gửi thông báo cho cả quán');
         viewHome('back');
       } catch (e) { toast(e.message, true); submit.textContent = label; check(); }
@@ -1113,7 +1114,7 @@
   function pushItem(item) {
     if (MOCK) return item('Bật thông báo', () => pushRegister(true), h('span', { class: 'soon', text: 'Bản thử' }));
     if (!pushOK()) return isIOS() && !isStandalone()
-      ? item('Bật thông báo', () => toast('Mở app từ biểu tượng (á) trên màn hình chính rồi bật thông báo. Cần iOS 16.4 trở lên.'), null) : null;
+      ? item('Bật thông báo', () => toast('Mở app từ biểu tượng (á) ở màn hình chính rồi bật. Cần iOS 16.4 trở lên.'), null) : null;
     if (Notification.permission === 'denied') return item('Thông báo đang bị chặn',
       () => toast('Vào Cài đặt iPhone → Thông báo → (á) → bật Cho phép thông báo, rồi mở lại app.'), null);
     if (Notification.permission === 'granted' && String(store.get('a-push') || '').startsWith(S.name + '|')) return null;
@@ -1197,7 +1198,7 @@
         item('Công thức', viewRecipes),
         resendItem,
         i.isHead ? item('Duyệt công', viewApprovals, i.pendingApprovals ? h('span', { class: 'count', text: i.pendingApprovals }) : null) : null,
-        i.isHead ? item('Gửi thông báo', viewPostNotice) : null,
+        i.isHead ? item('Gửi thông báo', () => viewPostNotice()) : null,
         i.role === 'chủ quán' ? item('Việc định kỳ', viewRecur) : null,
         pushItem(item),
       ),
@@ -1248,8 +1249,8 @@
       const subs = [...new Set(list.map(r => r.sub))];
       if (subs.length > 1 || (subs[0] && !k)) subs.forEach(sb => { out.push(h('div', { class: 'rgroup', text: sb || 'Khác' }), h('ul', { class: 'menu' }, list.filter(r => r.sub === sb).map(item))); });
       else if (list.length) out.push(h('ul', { class: 'menu', style: 'margin-top:14px' }, list.map(item)));
-      if (!out.length) out.push(h('p', { class: 'hint', style: 'margin-top:14px', text: k ? 'Không tìm thấy công thức nào.' : 'Nhóm này chưa có công thức. Chủ quán điền ở tab CongThuc trên Sheet.' }));
-      if (!k && recipeTab === 'BTP nâng cao') out.push(h('p', { class: 'lockline', text: 'Nhóm này chỉ hiện với bậc 2 trở lên, head-barista và chủ quán.' }));
+      if (!out.length) out.push(h('p', { class: 'hint', style: 'margin-top:14px', text: k ? 'Không tìm thấy công thức nào.' : 'Chưa có công thức. Chủ quán điền ở tab CongThuc.' }));
+      if (!k && recipeTab === 'BTP nâng cao') out.push(h('p', { class: 'lockline', text: 'Dành cho bậc 2 trở lên, head-barista, chủ quán.' }));
       body.replaceChildren(...out);
     };
     q.addEventListener('input', () => { recipeQ = q.value; draw(); });
@@ -1290,7 +1291,7 @@
   }
   function drawRecur(list) {
     render(back(), h('h2', { class: 'title', text: 'Việc định kỳ' }),
-      h('p', { class: 'sub', text: 'Tự hiện trong việc của ca, đúng thứ và đúng ca.' }),
+      h('p', { class: 'sub', text: 'Tự hiện trong việc của ca vào đúng ngày.' }),
       list.length ? h('ul', { class: 'menu' }, list.map(r => h('li', null, h('button', { onclick: () => viewRecurEdit(r) },
         h('span', { class: 'ml' }, r.text, h('span', { class: 'rep', text: r.label + (r.photo ? ' · cần ảnh' : '') })))))) : h('p', { class: 'hint', text: 'Chưa có việc định kỳ nào.' }),
       h('button', { class: 'add', type: 'button', onclick: () => viewRecurEdit(null) }, ico('add'), 'Thêm việc định kỳ'));
@@ -1531,18 +1532,18 @@
       viewClockDone(j);
       runClockQueue();
     } }, verb);
-    status.textContent = type === 'in' ? 'Chụp selfie rồi bấm chấm vào. Giờ ghi đúng lúc bấm, ảnh và vị trí tự gửi sau.'
+    status.textContent = type === 'in' ? 'Chụp selfie rồi bấm chấm vào. Giờ tính lúc bấm.'
       : `Đang trong ca từ ${hm(new Date(S.info.openSince))}. Chụp selfie rồi bấm chấm ra.`;
     render(back(), h('h2', { class: 'title', text: 'Chấm công' }), status,
       h('div', { class: 'photos' }, slot), btn,
-      h('p', { class: 'hint', text: 'Nếu điện thoại hỏi quyền vị trí, chọn Cho phép. Không cho phép vẫn chấm được, người duyệt sẽ xem lại.' }),
+      h('p', { class: 'hint', text: 'Điện thoại hỏi quyền vị trí thì chọn Cho phép.' }),
       h('ul', { class: 'menu', style: 'margin-top:22px' }, h('li', null, h('button', { onclick: viewMakeup },
         h('span', { class: 'ml' }, 'Quên chấm công ca trước?', h('span', { class: 'rmeta', text: 'Chấm bù trong 3 ngày, head-barista duyệt' }))))));
   }
 
   // Ô giải trình cho lượt bị gắn cờ (không bắt buộc). onDone gọi sau khi gửi hoặc bỏ qua.
   function clockNoteBox(last, onDone) {
-    const ta = h('textarea', { maxlength: 500, placeholder: 'Chỉ ghi khi giờ trên app chưa đúng. Ví dụ: em tới 13:00, mạng lỗi nên chấm muộn.' });
+    const ta = h('textarea', { maxlength: 500, placeholder: 'Ví dụ: em tới 13:00, mạng lỗi nên chấm muộn' });
     const send = h('button', { class: 'btn', onclick: async () => {
       if (!ta.value.trim()) { toast('Gõ giải trình trước, hoặc bấm Bỏ qua', true); return; }
       send.disabled = true; send.replaceChildren(h('span', { class: 'spin' }), 'đang gửi…');
@@ -1550,10 +1551,10 @@
       catch (e) { toast(e.message, true); send.disabled = false; send.textContent = 'Gửi giải trình'; }
     } }, 'Gửi giải trình');
     return h('div', null,
-      h('div', { class: 'alert' }, h('div', { text: `Lượt ${last.type === 'in' ? 'vào' : 'ra'} lúc ${hm(new Date(last.at))} được ghi chú để duyệt lại:` }),
+      h('div', { class: 'alert' }, h('div', { text: `Ghi chú cho lượt ${last.type === 'in' ? 'vào' : 'ra'} lúc ${hm(new Date(last.at))}:` }),
         h('ul', null, last.flags.map(f => h('li', { text: f })))),
       h('label', { class: 'f' }, 'Giải trình ', h('span', { class: 'optl', text: '· không bắt buộc' })), ta,
-      h('p', { class: 'hint', text: `Không ghi gì thì lượt này được duyệt theo đúng giờ trên app (${hm(new Date(last.at))}).` }),
+      h('p', { class: 'hint', text: `Không ghi thì duyệt theo giờ trên app (${hm(new Date(last.at))}).` }),
       send, h('button', { class: 'linkbtn quiet', type: 'button', onclick: () => { store.set('clock-last:' + S.name, null); onDone(); } }, 'Bỏ qua'));
   }
 
@@ -1574,14 +1575,14 @@
       if (L.error) tail.replaceChildren(h('p', { class: 'alert bad', text: L.error }), h('button', { class: 'btn', onclick: () => viewHome() }, 'Về trang chính'));
       else if (r && r.flags.length) tail.replaceChildren(clockNoteBox({ id: r.id, type: r.type, at: r.time, flags: r.flags }, () => viewHome()));
       else if (r) tail.replaceChildren(h('p', { class: 'hint ok', style: 'margin-top:12px', text: 'Mọi thứ đều khớp.' }), h('button', { class: 'btn', onclick: () => viewHome() }, 'Về trang chính'));
-      else tail.replaceChildren(L.offline ? h('p', { class: 'hint', style: 'margin-top:12px', text: 'Chưa có mạng. App tự gửi khi có mạng, giờ vẫn tính lúc bấm.' }) : '',
+      else tail.replaceChildren(L.offline ? h('p', { class: 'hint', style: 'margin-top:12px', text: 'Chưa có mạng. App tự gửi sau, giờ vẫn tính lúc bấm.' }) : '',
         h('button', { class: 'btn', onclick: () => viewHome() }, 'Về trang chính'));
     };
     clockSubs.add(paint);
     render(back(),
       h('div', { class: 'big-ok', text: j.type === 'in' ? 'Đã chấm vào' : 'Đã chấm ra' }),
       h('h2', { class: 'title', text: `${j.type === 'in' ? 'Vào ca' : 'Ra ca'} lúc ${hm(t)}` }),
-      h('p', { class: 'sub', style: 'margin-bottom:0', text: 'Giờ đã được ghi. Bạn có thể đi làm việc, app tự gửi nốt phần còn lại.' }),
+      h('p', { class: 'sub', style: 'margin-bottom:0', text: 'Đã ghi giờ. App tự gửi nốt ảnh và vị trí.' }),
       list, tail);
     paint();
   }
@@ -1592,7 +1593,7 @@
     let opts;
     try { opts = await api('makeupOptions'); } catch (e) { render(back(), h('h2', { class: 'title', text: 'Chấm bù' }), h('p', { class: 'alert bad', text: e.message })); return; }
     if (!opts.length) {
-      render(back(), h('h2', { class: 'title', text: 'Chấm bù' }), h('p', { class: 'sub', text: 'Trong 3 ngày qua bạn không có ca nào thiếu giờ chấm.' }),
+      render(back(), h('h2', { class: 'title', text: 'Chấm bù' }), h('p', { class: 'sub', text: '3 ngày qua không có ca nào thiếu giờ chấm.' }),
         h('button', { class: 'btn', onclick: viewClock }, 'Quay lại chấm công'));
       return;
     }
@@ -1637,7 +1638,7 @@
       } catch (e) { toast(e.message, true); submit.textContent = 'Gửi để duyệt'; check(); }
     } }, 'Gửi để duyệt');
     render(back(), h('h2', { class: 'title', text: 'Chấm bù' }),
-      h('p', { class: 'sub', text: 'Chọn ca bạn quên chấm. Lượt này sẽ được head-barista duyệt.' }),
+      h('p', { class: 'sub', text: 'Chọn ca quên chấm. Head-barista sẽ duyệt.' }),
       h('label', { class: 'f', text: 'Ca nào' }), chips,
       h('label', { class: 'f', text: 'Quên chấm' }), seg, range,
       h('label', { class: 'f', text: 'Lý do (bắt buộc)' }), reason, missing, submit);
@@ -1730,7 +1731,7 @@
         ? 'ghi lý do không làm (ít nhất vài chữ)' : t.noPhoto ? 'bấm "Đã xong", hoặc "không làm việc này" và ghi lý do' : 'chụp ảnh kết quả, hoặc bấm "không làm việc này" và ghi lý do';
     };
     render(back(), h('h2', { class: 'title', text: 'Báo việc đã làm' }),
-      h('p', { class: 'sub', text: 'Báo xong ở đây thì lúc chốt ca việc này và ảnh tự vào báo cáo, không cần báo lại.' }),
+      h('p', { class: 'sub', text: 'Báo xong ở đây thì khi chốt ca tự có trong báo cáo.' }),
       taskList([t], store, check), missing, submit);
     check();
   }
@@ -1769,9 +1770,9 @@
       } catch (e) { toast(e.message, true); submit.textContent = 'Gửi báo cáo'; check(); }
     } }, 'Gửi báo cáo');
     render(back(), h('h2', { class: 'title', text: 'Báo cáo đầu ca' }),
-      h('p', { class: 'sub', text: 'Chụp trực tiếp 7 khu vực sau khi mở quầy.' }),
+      h('p', { class: 'sub', text: 'Chụp trực tiếp ' + areas.length + ' khu vực sau khi mở quầy.' }),
       tasks.length ? [h('h3', { text: 'Ca trước bàn giao' }), taskInfo(tasks),
-        h('p', { class: 'hint', text: 'Chỉ để biết, không cần làm ngay. Làm xong thì bấm vào việc đó ở trang chủ (việc trong ca) để báo.' })] : null,
+        h('p', { class: 'hint', text: 'Chỉ để xem. Làm xong thì báo ở mục Việc trong ca.' })] : null,
       h('h3', { text: 'Ảnh khu vực' }),
       h('div', { class: 'photos' }, areas.map(a => photoSlot(store, a, a, { required: true, onChange: check }))),
       h('h3', { text: 'Ghi chú' }), note,
@@ -1791,7 +1792,7 @@
   const closingPlanRows = plan => h('ul', { class: 'card cplans' }, plan.map(p => h('li', { class: 'cplan' + (p.now ? ' me' : '') },
     h('b', { text: cap(p.key || '') }), h('span', { text: (p.names || []).map(firstName).join(', ') || 'chưa xếp lịch' }),
     h('small', { text: p.by ? 'đã chốt · ' + firstName(p.by) + (p.byAt ? ' ' + hm(new Date(p.byAt)) : '') : p.window || '' }))));
-  const closingRule = () => { const c = S.info.cfg; return `Mỗi ngày 3 lần chốt: ca sáng gửi trước ${c.aft}, ca chiều ${c.aft}–${c.eve}, ca tối từ ${c.eve}. Một người trong ca gửi là cả ca được tính xong.`; };
+  const closingRule = () => { const c = S.info.cfg; return `3 lần chốt mỗi ngày: sáng trước ${c.aft} · chiều ${c.aft}–${c.eve} · tối từ ${c.eve}. Một người gửi là cả ca xong.`; };
   async function closingGate() {
     const plan = (S.info.summary && S.info.summary.today && S.info.summary.today.closing) || [];
     const cur = closingTarget().p;
@@ -1860,7 +1861,7 @@
       const cur = ((sm.today && sm.today.closing) || [])[target.idx];
       if (!cur || !cur.by) return;
       if (cur) dupWarn.replaceChildren(h('div', { class: 'alert bad', style: 'margin-bottom:16px' },
-        `Chốt ${cur.label} đã có báo cáo của ${cur.by === S.name ? 'bạn' : cur.by}${cur.byAt ? ' lúc ' + hm(new Date(cur.byAt)) : ''}. Mỗi ca chỉ chốt một lần, không cần gửi nữa.`));
+        `Chốt ${cur.label} đã có báo cáo của ${cur.by === S.name ? 'bạn' : cur.by}${cur.byAt ? ' lúc ' + hm(new Date(cur.byAt)) : ''}. Mỗi ca chỉ chốt một lần.`));
     }).catch(() => {});
     const store = saved.photos || {};
     delete store['két tiền']; delete store['lịch sử ngân hàng']; delete store['phiếu chi']; // bản nháp từ bản cũ (v34: phiếu chi theo từng khoản)
@@ -2201,7 +2202,7 @@
     const swEarly = h('span', { class: 'sw' + (early ? ' on' : ''), role: 'switch', 'aria-checked': String(early) });
     const earlyRow = evening || ed ? '' : h('label', { class: 'swrow', style: 'margin-top:0', onclick: e => {
       e.preventDefault(); F.early = !early; save().then(() => viewClosing(Object.assign({}, opt || {}, { again: true })));
-    } }, h('span', null, 'Hôm nay đóng cửa sớm', h('small', { text: 'Bật thì làm luôn phần kiểm kê nguyên liệu bên dưới' })), swEarly);
+    } }, h('span', null, 'Hôm nay đóng cửa sớm', h('small', { text: 'Bật để kiểm kê nguyên liệu như ca tối' })), swEarly);
 
     // hủy: mỗi mục là 1 box, chọn Nguyên vật liệu hoặc Công cụ dụng cụ (cái); không có thì bỏ trống.
     // Nguyên liệu trùng tên món trong Sheet thì lấy đúng đơn vị của món đó, không thì chọn trong các đơn vị có ở Sheet.
@@ -2289,7 +2290,7 @@
           ...staffNames.filter(n => n !== S.name).map(n => h('button', { type: 'button', class: 'chip' + (t.to.includes(n) ? ' on' : ''),
             'aria-pressed': t.to.includes(n) ? 'true' : 'false',
             onclick: () => { t.to = t.to.includes(n) ? t.to.filter(x => x !== n) : t.to.concat(n); drawWho(); save(); } }, firstName(n))),
-          h('span', { class: 'hint', text: t.to.length ? '(chỉ người được chọn thấy việc này)' : '(chưa chọn ai = người ca sau thấy, người cùng ca không thấy)' }));
+          h('span', { class: 'hint', text: t.to.length ? '(chỉ người được chọn thấy việc này)' : '(không chọn = giao cho ca sau)' }));
         drawWho();
         return h('div', { class: 'card', style: 'margin:8px 0' },
           h('div', { class: 'row' }, h('div', { class: 'grow' }, inp),
@@ -2346,7 +2347,7 @@
       const sp = spendTotal();
       spendSum.replaceChildren(...(sp ? ['Tổng chi ', h('b', { class: 'num', text: money(sp) }), ' · đã trừ vào tiền phải có trong két'] : ['Không chi gì thì bỏ qua.']));
       const cc = cashCalc();
-      cashHint.textContent = cc ? '' : 'Điền đủ các ô tiền mặt (kể cả đầu ca) và chuyển khoản để xem chênh lệch.';
+      cashHint.textContent = cc ? '' : 'Điền đủ các ô tiền để xem chênh lệch.';
       blockC.el.hidden = blockB.el.hidden = !cc;
       if (cc) {
         const m = F.money;
@@ -2428,18 +2429,18 @@
     }
 
     render(back(), h('h2', { class: 'title', text: ed ? 'Sửa báo cáo chốt ca' : 'Báo cáo chốt ca' }),
-      h('p', { class: 'sub', text: ed ? `Bản gửi lúc ${hm(new Date(ed.rec.at))}. Sửa xong bấm gửi: bản trên Sheet được thay, tin Zalo ghi rõ là bản sửa.`
+      h('p', { class: 'sub', text: ed ? `Bản gửi lúc ${hm(new Date(ed.rec.at))}. Gửi lại sẽ thay bản cũ trên Sheet, tin Zalo ghi là bản sửa.`
         : `Ca ${shift} · ${hm(now())}${target.late ? ' · gửi trễ sau mốc, vẫn tính ca ' + shift : ''}${saved.F ? ' · đã khôi phục bản nháp' : ''}` }),
       dupWarn,
       earlyRow,
       h('h3', { text: 'Tiền theo iPOS' }),
       moneyField('ipRevenue', 'Tổng doanh thu'), moneyField('ipCash', 'Tiền mặt'), moneyField('ipBank', 'Chuyển khoản'),
       h('h3', { text: 'Tiền thực tế' }),
-      moneyField('opening', 'Tiền mặt đầu ca (tiền lẻ có sẵn trong két lúc nhận ca)'),
-      moneyField('cash', 'Tiền mặt đếm trong két lúc chốt (tổng)'),
+      moneyField('opening', 'Tiền mặt đầu ca (tiền lẻ lúc nhận ca)'),
+      moneyField('cash', 'Tiền mặt đếm được trong két'),
       moneyField('bank', 'Chuyển khoản đã về (xem app ngân hàng)'),
       h('h3', { text: 'Chi tiền mặt từ két' }),
-      h('p', { class: 'hint', text: 'Mỗi khoản chi phải ghi rõ chi cho việc gì và chụp phiếu chi / hoá đơn của khoản đó. Tổng chi tự trừ vào tiền phải có trong két. Giải trình bên dưới chỉ dùng khi lệch bất thường.' }),
+      h('p', { class: 'hint', text: 'Mỗi khoản chi: ghi chi cho việc gì và chụp phiếu chi. Tổng chi tự trừ vào tiền trong két.' }),
       spendWrap,
       h('button', { class: 'add', type: 'button', onclick: () => { F.expenses.push({ name: '', group: groupsX[0], amount: '' }); drawSpend(); update();
         const last = spendWrap.lastElementChild; const inp = last && last.querySelector('input'); if (inp) inp.focus(); } }, ico('add'), 'Thêm khoản chi'),
@@ -2455,15 +2456,15 @@
       h('div', { class: 'photos' }, c.areas.map(a => photoSlot(store, a, a, { required: true, onChange: update }))),
       h('h3', { text: 'Tồn nhanh' + (evening ? ' · ca tối' : '') }),
       h('p', { class: 'hint', text: (showDates
-        ? 'Gõ lượng còn lại của từng món theo đơn vị ghi bên cạnh (số lẻ dùng dấu chấm, ví dụ 12.5). Ghi ngày làm (hoặc ngày mở) của mẻ đang dùng, app tự tính hạn; hết hạn thì đưa vào mục Hủy.'
-        : 'Gõ lượng còn lại của từng món theo đơn vị ghi bên cạnh. Ca trong ngày không bắt buộc ghi ngày làm (bấm "+ ngày làm" nếu cần).') + (parHint ? ' ' + parHint : '') }),
+        ? 'Gõ lượng còn lại theo đơn vị bên cạnh (số lẻ dùng dấu chấm: 12.5). Ghi ngày làm hoặc ngày mở, app tự tính hạn.'
+        : 'Gõ lượng còn lại theo đơn vị bên cạnh. Ngày làm không bắt buộc.') + (parHint ? ' ' + parHint : '') }),
       shelfLink(),
       stockWrap,
       evItems.length ? [h('h3', { text: early ? 'Kiểm kê nguyên liệu' : 'Kiểm nguyên liệu ca tối' }),
-        h('p', { class: 'hint', text: 'Cân hoặc nhìn vạch rồi gõ lượng còn lại theo đơn vị ghi bên cạnh, kèm ngày làm (không bắt buộc).' }),
+        h('p', { class: 'hint', text: 'Cân hoặc nhìn vạch, gõ lượng còn lại theo đơn vị bên cạnh.' }),
         evWrap] : null,
       h('h3', { text: 'Hủy' }),
-      h('p', { class: 'hint', text: 'Nguyên vật liệu hỏng, hết hạn, pha lỗi… hoặc công cụ dụng cụ bị vỡ, hỏng. Mỗi món một box, không có thì bỏ qua.' }),
+      h('p', { class: 'hint', text: 'Nguyên liệu hỏng, hết hạn, pha lỗi hoặc dụng cụ vỡ. Không có thì bỏ qua.' }),
       huyWrap,
       h('button', { class: 'add', type: 'button', onclick: () => { F.discards.push({ kind: 'nvl', name: '', qty: '', unit: '', reason: '' }); drawHuy(); update(); } }, ico('add'), 'Thêm mục hủy'),
       h('h3', { text: 'Việc được bàn giao' }),
@@ -2503,10 +2504,10 @@
   function viewShare(r, files, again) {
     const canShare = !!navigator.share;
     // lỗi hay gặp trên iPhone: bảng chia sẻ lần trước (gửi tin) chưa đóng hẳn → InvalidStateError; bấm lại sau 1–2 giây là được
-    const BUSY = 'Bảng chia sẻ lần trước chưa đóng hẳn. Đợi 1–2 giây rồi bấm lại nút này.';
+    const BUSY = 'Đợi 1–2 giây rồi bấm lại.';
     const shareFiles = async (list, btn, doneText) => {
       if (!canShare) { toast('Máy này không chia sẻ ảnh được. Mở app bằng Safari trên iPhone.', true); return false; }
-      if (!list.length) { toast('Ảnh của báo cáo này không còn trên máy. Ảnh vẫn nằm trong thư mục báo cáo trên Drive.', true); return false; }
+      if (!list.length) { toast('Ảnh không còn trên máy, vẫn có trong thư mục báo cáo trên Drive.', true); return false; }
       // File mới, đúng tên đuôi .jpg: iPhone chia sẻ ổn định hơn
       const data = { files: list.map((f, i) => new File([f], /\.jpe?g$/i.test(f.name || '') ? f.name : 'anh-' + (i + 1) + '.jpg', { type: f.type || 'image/jpeg' })) };
       let can = true;
@@ -2574,7 +2575,7 @@
       r.alert ? h('div', { class: 'alert bad', text: 'Két lệch lớn: nhắn riêng head-barista hoặc chủ quán ngay.' }) : null,
       h('pre', { class: 'msg', text: r.zaloText }),
       b1, b2, batches,
-      h('p', { class: 'hint', text: 'Gửi tin trước, quay lại app này rồi bấm gửi ảnh. Chọn đúng nhóm ở cả hai bước.' }),
+      h('p', { class: 'hint', text: 'Gửi tin trước, quay lại đây rồi gửi ảnh. Chọn đúng nhóm cả hai lần.' }),
       again && again.closing ? h('button', { class: 'btn ghost', onclick: () => editClosing(again.closing) }, 'Sửa báo cáo chốt ca') : null,
       h('button', { class: 'btn ghost', onclick: viewHome }, 'Xong, về trang chính'));
   }
@@ -2783,7 +2784,7 @@
       return api('approvalsDone').then(ds => {
         if (!alive(doneWrap)) return;
         const next = ds.length ? [h('h3', { text: 'Đã duyệt gần đây' }),
-          h('p', { class: 'hint', text: 'Bấm vào một lượt để xem lại và sửa nhanh. Sửa giờ thì cột Cờ tính lại.' }),
+          h('p', { class: 'hint', text: 'Bấm vào một lượt để xem và sửa.' }),
           h('ul', { class: 'card dlist' }, ds.map(doneRow))] : [];
         doneWrap.replaceChildren(...next);
         if (next.length && doneWrap.animate && !reduceMotion.matches) doneWrap.animate([{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }], { duration: 280, easing: EASE });
