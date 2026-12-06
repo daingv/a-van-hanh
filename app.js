@@ -5,7 +5,7 @@
   const MOCK = !CFG.API_URL;
   // tự đăng xuất khi để máy không dùng: 10 phút ở các màn thường, 40 phút khi đang điền báo cáo (bản nháp vẫn lưu trên máy);
   // đang tải ảnh lên thì đợi tải xong mới tính
-  const IDLE_MIN = 10, IDLE_FORM_MIN = 40;
+  const IDLE_MIN = 30, IDLE_FORM_MIN = 40;
   const NO_ZALO = []; // ảnh chỉ lưu Drive, không gửi vào nhóm Zalo
 
   const S = { name: null, pin: null, info: null, offset: 0 };
@@ -538,7 +538,12 @@
     document.documentElement.dataset.nav = reduced ? 'same' : dir;
     if (document.visibilityState !== 'visible') return swap(); // tab ẩn: không chạy hoạt ảnh
     if (document.startViewTransition) {
-      try { document.startViewTransition(swap); return; } catch (e) { /* trình duyệt cũ: làm bên dưới */ }
+      try {
+        // bấm chuyển màn liên tục: hiệu ứng trước bị bỏ qua, không phải lỗi (màn mới vẫn hiện đúng)
+        const vt = document.startViewTransition(swap);
+        [vt.ready, vt.finished].forEach(p => p && p.catch(() => {}));
+        return;
+      } catch (e) { /* trình duyệt cũ: làm bên dưới */ }
     }
     swap();
     if (!$app.animate) return;
@@ -593,7 +598,7 @@
   const brand = (small) => h('header', { class: 'brand' + (small ? ' small' : '') },
     h('div', { class: 'mark', text: '(á)' }), h('h1', { text: 'Đội hình bạn pha trà' }));
   // chỉ 5 biểu tượng nét mảnh: tiếp, quay lại, xong, xoá, thêm
-  const ICO = { next: 'M9 5l7 7-7 7', back: 'M15 5l-7 7 7 7', check: 'M5 12.5l4.5 4.5L19 7.5', close: 'M6 6l12 12M18 6L6 18', add: 'M12 5v14M5 12h14',
+  const ICO = { search: 'M10.5 4a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13zM20 20l-4.8-4.8', next: 'M9 5l7 7-7 7', back: 'M15 5l-7 7 7 7', check: 'M5 12.5l4.5 4.5L19 7.5', close: 'M6 6l12 12M18 6L6 18', add: 'M12 5v14M5 12h14',
     camera: 'M4 8.5h3.2L9 6h6l1.8 2.5H20V19H4zM12 16.2a3.2 3.2 0 1 0 0-6.4 3.2 3.2 0 0 0 0 6.4z', photo: 'M4 5h16v14H4zM4 16l4.5-4.5 4 4 2.5-2.5L20 18M15.5 9h.01' };
   const ico = n => {
     const NS = 'http://www.w3.org/2000/svg', v = document.createElementNS(NS, 'svg'), p = document.createElementNS(NS, 'path');
@@ -613,8 +618,11 @@
 
   async function refreshInfo() {
     const info = await api('login');
+    const sm = S.info && S.info.summary;
     S.info = info;
+    if (sm && !info.summary) S.info.summary = sm;
     S.offset = info.serverNow - Date.now();
+    clockOverlay();
     return info;
   }
 
@@ -644,7 +652,7 @@
   };
   const markLoaded = k => { isLoaded(k); loaded.keys.add(k); };
   // các việc làm thay đổi số ở trang chủ: xong việc là tải lại trang chủ
-  const CHANGES_SUMMARY = ['clock', 'completeTask', 'submitOpening', 'submitClosing', 'approve', 'postNotice', 'deleteNotice'];
+  const CHANGES_SUMMARY = ['clock', 'completeTask', 'submitOpening', 'submitClosing', 'approve', 'postNotice', 'deleteNotice', 'editNotice', 'noticePhoto'];
   // cùng một yêu cầu đang chạy thì dùng chung, không gọi máy chủ lần hai
   function fresh(action, payload, k) {
     if (!inflight[k]) inflight[k] = api(action, payload).then(v => { memo.set(k, v); markLoaded(k); return v; }).finally(() => { delete inflight[k]; });
@@ -669,7 +677,7 @@
   // gửi báo cáo / báo xong việc: danh sách việc bàn giao đổi, lần sau tải lại
   const CHANGES_TASKS = ['completeTask', 'submitOpening', 'submitClosing'];
   let loginToken = 0;
-  // màn chào: lời chào theo giờ + 1 câu động lực (tab CaiDat cột S:T) + nút Đăng nhập. Không hiện tên nhân viên.
+  // màn chào: lời chào theo giờ + 1 câu động lực (tab CaiDat, mục Màn đăng nhập) + nút Đăng nhập. Không hiện tên nhân viên.
   const QUOTE_FALLBACK = [{ text: 'Ichi-go ichi-e: mỗi lần gặp gỡ chỉ có một lần. Hãy pha từng ly như thể đó là ly duy nhất khách được uống.', by: 'Trà đạo Nhật Bản' }];
   const greeting = () => {
     const hr = new Date().getHours();
@@ -765,6 +773,9 @@
         else await refreshInfo();
         document.removeEventListener('keydown', onKey);
         bumpIdle();
+        await loadClockQueue().catch(() => {});
+        clockOverlay();
+        if (CQMEM.length) runClockQueue();
         viewHome('fwd');
       } catch (e) {
         S.name = S.pin = null;
@@ -823,22 +834,62 @@
   const chev = () => h('span', { class: 'chev', 'aria-hidden': 'true' });
 
   // trang chủ 3 cấp: ca hôm nay (khối đen) → việc trong ca (thẻ trắng, việc kế tiếp nổi lên) → ca tới / tháng / cả quán (nhẹ)
-  // ---------- thông báo chung (chủ quán viết trong tab CaiDat) ----------
-  const noticeKey = n => n.title + '|' + (n.date || '') + '|' + (n.body || '').length;
+  // ---------- thông báo chung (tab ThongBao) ----------
+  // việc đẩy bán: "Đẩy bán X (hết hạn …) · ưu tiên: món A, món B" → tên việc + dòng phụ
+  const PRIO = ' · ưu tiên: ';
+  const taskParts = text => {
+    text = String(text);
+    const i = text.indexOf(PRIO);
+    let title = i < 0 ? text : text.slice(0, i);
+    const extra = [];
+    const m = /^(Đẩy bán .+?) \((hết hạn [^)]+)\)$/.exec(title);
+    if (m) { title = m[1]; extra.push(cap(m[2])); }
+    if (i >= 0) extra.push('Ưu tiên: ' + text.slice(i + PRIO.length));
+    return { title, extra: extra.join(' · ') };
+  };
+  const noticeKey = n => n.id || (n.title + '|' + (n.date || '') + '|' + (n.body || '').length);
   const ddmm = ts => { const d = new Date(ts); return `${pad(d.getDate())}/${pad(d.getMonth() + 1)}`; };
+  // đã đọc: máy chủ lưu theo tài khoản; trên máy nhớ thêm để bấm đọc xong là nhạt ngay, khỏi đợi tải lại
+  // theo từng tài khoản: máy dùng chung thì người này đọc không làm người kia mất chữ "Mới"
+  const seenKey = () => 'a-seen:' + (S.name || '');
+  const localRead = () => store.get(seenKey()) || [];
+  // bản cũ (v34) nhớ đã đọc theo tiêu đề|ngày|độ dài nội dung: vẫn tính, để cập nhật xong không hiện "Mới" lại cả loạt
+  const oldKey = n => n.title + '|' + (n.date || '') + '|' + (n.body || '').length;
+  const isRead = n => !!n.read || localRead().includes(noticeKey(n)) || (store.get('a-seen') || []).includes(oldKey(n));
+  const markRead = n => {
+    const key = noticeKey(n);
+    if (!localRead().includes(key)) store.set(seenKey(), localRead().concat(key).slice(-80));
+    if (n.id && !n.read) { n.read = true; api('markRead', { id: n.id }).catch(() => {}); }
+  };
+  // full = màn chi tiết (đủ ngày đăng + ngày sửa); trang chủ thì thông báo đã sửa chỉ hiện ngày sửa cho gọn một dòng
+  const noticeMeta = (n, full) => [tagPill(n.tag), n.date && (full || !n.edited) ? h('span', { text: ddmm(n.date) }) : '',
+    n.edited ? h('span', { class: 'edited', text: 'đã sửa ' + (ddmm(n.edited) === ddmm(Date.now()) ? hm(new Date(n.edited)) : ddmm(n.edited)) }) : '',
+    n.canEdit && n.readM ? h('span', { text: `đã đọc ${n.readN}/${n.readM}` }) : ''];
+  let noticeOpen = false; // "Thông báo cũ hơn" đang mở
+  // trang chủ: thông báo chưa đọc + thông báo mới nhất; thông báo đã đọc cũ hơn gom vào một hàng bấm mở / thu gọn
   function noticesBox(list) {
     if (!list || !list.length) return '';
-    const seen = store.get('a-seen') || [];
-    return [h('div', { class: 'sec sec-top' }, h('span', { text: 'Thông báo' })),
-      h('div', { class: 'card' }, h('ul', { class: 'notices' }, list.map((n, k) => h('li', null,
-        h('button', { type: 'button', class: 'row', onclick: () => viewNotice(n, k) },
-          h('span', { class: 'txt' }, h('span', { class: 'nt', text: n.title }),
-            h('small', { class: 'nmeta' }, tagPill(n.tag), n.date ? h('span', { text: ddmm(n.date) }) : '')),
-          seen.includes(noticeKey(n)) ? '' : h('span', { class: 'new', text: 'Mới' }),
-          chev())))))];
+    const item = (n, k) => h('li', { class: isRead(n) ? 'read' : '' },
+      h('button', { type: 'button', class: 'row', onclick: () => viewNotice(n, k) },
+        h('span', { class: 'txt' }, h('span', { class: 'nt', text: n.title }), h('small', { class: 'nmeta' }, noticeMeta(n))),
+        isRead(n) ? '' : h('span', { class: 'new', text: 'Mới' }),
+        chev()));
+    const shown = [], older = [];
+    list.forEach((n, k) => (k === 0 || !isRead(n) ? shown : older).push([n, k]));
+    const ul = h('ul', { class: 'notices' });
+    const draw = () => {
+      ul.replaceChildren(...shown.map(([n, k]) => item(n, k)),
+        ...(noticeOpen ? older.map(([n, k]) => item(n, k)) : []),
+        older.length ? h('li', null, h('button', { type: 'button', class: 'older' + (noticeOpen ? ' open' : ''), 'aria-expanded': noticeOpen ? 'true' : 'false',
+          onclick: () => { noticeOpen = !noticeOpen; draw(); } },
+          noticeOpen ? 'Thu gọn' : ['Thông báo cũ hơn', h('span', { class: 'cnt', text: String(older.length) })],
+          h('span', { class: 'dn', 'aria-hidden': 'true' }))) : '');
+    };
+    draw();
+    return [h('div', { class: 'sec sec-top' }, h('span', { text: 'Thông báo' })), h('div', { class: 'card' }, ul)];
   }
   // chủ đề thông báo → màu nhãn
-  // danh sách chủ đề + màu do chủ quán đặt ở tab CaiDat (khối AC:AD); máy chủ gửi kèm trang chủ và lúc đăng nhập
+  // danh sách chủ đề + màu do chủ quán đặt ở tab CaiDat (mục Chủ đề thông báo); máy chủ gửi kèm trang chủ và lúc đăng nhập
   const TAG_DEFAULT = [['Chung', 'xám'], ['Lịch ca', 'xanh dương'], ['Công thức', 'xanh lá'], ['Quy định', 'vàng cam'], ['Sự kiện', 'tím'], ['Khẩn', 'đỏ']]
     .map(([name, color]) => ({ name, color }));
   const COLOR_CLASS = { 'xám': 'gray', 'xanh dương': 'blue', 'xanh lá': 'green', 'vàng cam': 'amber', 'cam': 'amber', 'vàng': 'amber',
@@ -861,33 +912,36 @@
   };
   const NOTICE_IMG = {}; // ảnh thông báo đã xem trong lần mở app này
   async function viewNotice(n, k) {
-    const key = noticeKey(n);
-    store.set('a-seen', (store.get('a-seen') || []).filter(x => x !== key).concat(key).slice(-60));
+    markRead(n);
     const img = h('div', { class: 'n-img' });
     const del = S.info && S.info.isHead ? h('button', { class: 'btn ghost danger', type: 'button', onclick: async () => {
       if (!confirm('Gỡ thông báo "' + n.title + '"? Cả quán sẽ không thấy thông báo này nữa.')) return;
       del.disabled = true; del.replaceChildren(h('span', { class: 'spin' }), 'đang gỡ…');
-      try { const r = await api('deleteNotice', { i: k, t: n.title }); setNotices(r.notices); toast('Đã gỡ thông báo'); viewHome('back'); }
+      try { const r = await api('deleteNotice', n.id ? { id: n.id } : { i: k, t: n.title }); setNotices(r.notices); toast('Đã gỡ thông báo'); viewHome('back'); }
       catch (e) { toast(e.message, true); del.disabled = false; del.textContent = 'Gỡ thông báo'; }
     } }, 'Gỡ thông báo') : '';
-    render(back(), h('p', { class: 'date nmeta' }, tagPill(n.tag), n.date ? h('span', { text: ddmm(n.date) }) : ''), h('h2', { class: 'title', text: n.title }),
+    const edit = n.canEdit && n.id ? h('button', { class: 'btn ghost', type: 'button', onclick: () => viewPostNotice(n) }, 'Sửa') : '';
+    render(back(), h('p', { class: 'date nmeta' }, noticeMeta(n, true)), h('h2', { class: 'title', text: n.title }),
       n.body ? h('div', { class: 'n-body', text: n.body }) : '', img,
-      n.by ? h('p', { class: 'hint n-by', text: 'Đăng bởi ' + n.by }) : '', del);
+      n.by ? h('p', { class: 'hint n-by', text: 'Đăng bởi ' + n.by }) : '',
+      edit || del ? h('div', { class: 'btnrow' }, edit, del) : '');
     if (!n.img) return;
     img.replaceChildren(spinner('Đang tải ảnh…'));
     try {
-      const ik = k + '|' + n.title;
-      const d = NOTICE_IMG[ik] || (NOTICE_IMG[ik] = await api('noticeImg', { i: k, t: n.title }));
+      const ik = (n.id || k) + '|' + n.title + '|' + (n.edited || '');
+      const d = NOTICE_IMG[ik] || (NOTICE_IMG[ik] = await api('noticeImg', n.id ? { id: n.id } : { i: k, t: n.title }));
       if (alive(img)) img.replaceChildren(h('img', { src: d.data, alt: 'Ảnh kèm thông báo' }));
     } catch (e) {
       if (alive(img)) img.replaceChildren(h('p', { class: 'alert bad', text: e.message }));
     }
   }
 
-  function viewPostNotice() {
-    const F = { tag: '', photos: {} };
-    const title = h('input', { type: 'text', maxlength: 120, placeholder: 'Ví dụ: Đổi giờ họp tuần này', 'aria-label': 'Tiêu đề' });
+  // Gửi thông báo mới, hoặc sửa thông báo ed (người đăng / chủ quán). Ảnh đang tải dở thì gửi chữ trước, ảnh tự gắn vào sau.
+  function viewPostNotice(ed) {
+    const F = { tag: ed ? normTag(ed.tag) : '', photos: {}, renotify: false, removePhoto: false };
+    const title = h('input', { type: 'text', maxlength: 120, placeholder: 'Ví dụ: Đổi giờ họp tuần này', 'aria-label': 'Tiêu đề', value: ed ? ed.title : '' });
     const body = h('textarea', { maxlength: 3000, placeholder: 'Nội dung chi tiết (không bắt buộc)', 'aria-label': 'Nội dung', style: 'min-height:140px' });
+    if (ed) body.value = ed.body || '';
     const tags = h('div', { class: 'chips tagpick', role: 'radiogroup', 'aria-label': 'Chủ đề' });
     const drawTags = () => tags.replaceChildren(...noticeTags().map(x => x.name).map(t => h('button', { type: 'button', role: 'radio',
       class: 'chip tagchip ' + tagClass(t) + (F.tag === t ? ' on' : ''), 'aria-checked': F.tag === t ? 'true' : 'false',
@@ -897,10 +951,23 @@
     let slot = null;
     const pbtn = (icon, text, fn, cls) => h('button', { type: 'button', class: 'chip pbtn' + (cls ? ' ' + cls : ''), onclick: fn }, ico(icon), text);
     const pickRow = h('div', { class: 'chips pickrow' });
-    const drawPick = () => pickRow.replaceChildren(
-      pbtn('camera', 'Chụp ảnh', () => slot.trigger()),
+    const hadImg = () => ed && ed.img && !F.removePhoto && !photo();
+    // ảnh đang dùng (khi sửa): hiện ảnh thật, khung chụp mới chỉ hiện khi chưa có ảnh hoặc đã chọn ảnh khác
+    const cur = ed && ed.img ? h('div', { class: 'n-img curimg' }, spinner('Đang tải ảnh…')) : '';
+    const photosWrap = h('div', { class: 'photos' });
+    if (cur) {
+      const ik = ed.id + '|' + ed.title + '|' + (ed.edited || '');
+      (NOTICE_IMG[ik] ? Promise.resolve(NOTICE_IMG[ik]) : api('noticeImg', { id: ed.id }).then(d => (NOTICE_IMG[ik] = d)))
+        .then(d => { if (alive(cur)) cur.replaceChildren(h('img', { src: d.data, alt: 'Ảnh đang dùng' })); })
+        .catch(() => { if (alive(cur)) cur.replaceChildren(h('p', { class: 'hint', text: 'Có 1 ảnh đính kèm (chưa tải được để xem).' })); });
+    }
+    const showPhotos = () => { if (cur) { cur.hidden = !hadImg(); photosWrap.hidden = hadImg(); } };
+    const drawPick = () => (showPhotos(), pickRow.replaceChildren(
+      pbtn('camera', hadImg() ? 'Chụp ảnh khác' : 'Chụp ảnh', () => slot.trigger()),
       pbtn('photo', 'Chọn từ album', () => slot.pickLib()),
-      photo() ? pbtn('close', 'Bỏ ảnh', () => slot.clear(), 'plain') : '');
+      photo() ? pbtn('close', 'Bỏ ảnh', () => slot.clear(), 'plain') : '',
+      hadImg() ? pbtn('close', 'Bỏ ảnh đang có', () => { F.removePhoto = true; drawPick(); }, 'plain') : '',
+      ed && ed.img && F.removePhoto && !photo() ? pbtn('photo', 'Giữ ảnh cũ', () => { F.removePhoto = false; drawPick(); }, 'plain') : ''));
     const check = () => {
       const lack = [!F.tag && 'chủ đề', !title.value.trim() && 'tiêu đề'].filter(Boolean);
       if (slot) drawPick();
@@ -908,32 +975,47 @@
       submit.disabled = lack.length > 0;
     };
     title.addEventListener('input', check);
+    const sw = h('span', { class: 'sw', role: 'switch', 'aria-checked': 'false' });
+    const swRow = ed ? h('label', { class: 'swrow', onclick: e => { e.preventDefault(); F.renotify = !F.renotify; sw.classList.toggle('on', F.renotify); sw.setAttribute('aria-checked', String(F.renotify)); } },
+      h('span', null, 'Báo lại cho cả quán', h('small', { text: 'Bật: cả quán thấy "Mới" lại và nhận thông báo. Tắt: chỉ sửa, không làm phiền ai.' })), sw) : '';
+    const label = ed ? 'Lưu thay đổi' : 'Gửi cho cả quán';
     const submit = h('button', { class: 'btn', onclick: async () => {
       submit.disabled = true;
+      const p = photo();
+      // ảnh còn đang tải: gửi chữ ngay, ảnh gắn sau
+      const later = p && !p.id && p.file && upPending.has(p.file) ? p : null;
+      submit.replaceChildren(h('span', { class: 'spin' }), ed ? 'đang lưu…' : 'đang gửi…');
       try {
-        await waitUploads(F.photos, submit);
-        submit.replaceChildren(h('span', { class: 'spin' }), 'đang gửi…');
-        const r = await api('postNotice', { tag: F.tag, title: title.value, body: body.value, photo: photo() && photo().id || '' });
+        const pay = { tag: F.tag, title: title.value, body: body.value, photo: p && p.id || '' };
+        const r = ed ? await api('editNotice', Object.assign(pay, { id: ed.id, renotify: F.renotify, removePhoto: F.removePhoto }))
+          : await api('postNotice', pay);
         setNotices(r.notices);
-        toast('Đã gửi thông báo cho cả quán');
+        if (later) {
+          toast(ed ? 'Đã lưu · ảnh đang tải, xong sẽ tự gắn vào' : 'Đã gửi · ảnh đang tải, xong sẽ tự gắn vào');
+          upPending.get(later.file).then(id => api('noticePhoto', { id: r.id, photo: id }))
+            .then(x => { setNotices(x.notices); toast('Đã gắn ảnh vào thông báo "' + title.value.trim().slice(0, 30) + '"'); })
+            .catch(() => toast('Ảnh của thông báo chưa tải lên được. Mở thông báo → Sửa để thêm lại ảnh.', true));
+        } else toast(ed ? 'Đã lưu thông báo' : 'Đã gửi thông báo cho cả quán');
         viewHome('back');
-      } catch (e) { toast(e.message, true); submit.textContent = 'Gửi cho cả quán'; check(); }
-    } }, 'Gửi cho cả quán');
+      } catch (e) { toast(e.message, true); submit.textContent = label; check(); }
+    } }, label);
+    photosWrap.append(slot = photoSlot(F.photos, 'p', ed ? 'Ảnh mới' : 'Thêm ảnh (không bắt buộc)', { wide: true, onChange: check }));
     drawTags();
     fresh('summary', {}, 'summary').then(sm => { if (S.info) S.info.summary = sm; if (alive(tags)) drawTags(); }).catch(() => {});
-    render(back(), h('h2', { class: 'title', text: 'Gửi thông báo' }),
-      h('p', { class: 'sub', text: 'Cả quán sẽ thấy ở đầu trang chính.' }),
+    render(back(), h('h2', { class: 'title', text: ed ? 'Sửa thông báo' : 'Gửi thông báo' }),
+      h('p', { class: 'sub', text: ed ? 'Thông báo sẽ ghi "đã sửa" kèm giờ sửa.' : 'Cả quán sẽ thấy ở đầu trang chính.' }),
       h('label', { class: 'f', text: 'Chủ đề' }), tags,
       h('label', { class: 'f', text: 'Tiêu đề' }), title,
       h('label', { class: 'f', text: 'Nội dung' }), body,
       h('label', { class: 'f', text: 'Hình ảnh' }),
-      h('div', { class: 'photos' }, slot = photoSlot(F.photos, 'p', 'Thêm ảnh (không bắt buộc)', { wide: true, onChange: check })),
-      pickRow, missing, submit);
+      cur, photosWrap,
+      pickRow, swRow, missing, submit);
     check();
   }
 
   function summaryPanel(sm) {
     if (!sm) return h('div', { class: 'summary' }, h('div', { class: 'hero' }, h('div', { class: 'lab' }, h('span', { class: 'spin' }), 'Đang tải ca hôm nay…')));
+    clockOverlay(sm);
     const t = sm.today, b = t.block, mo = sm.month;
     const parts = [...[].concat(noticesBox(sm.notices))].filter(Boolean);
     const sec = (title, right) => h('div', { class: 'sec' }, h('span', { text: title }), right ? h('small', { text: right }) : '');
@@ -961,8 +1043,9 @@
       const rest = open.filter((x, i) => i !== nextIdx);
       const li = x => {
         const go = !x.done && itemAction(x);
+        const tp = taskParts(x.text);
         const body = [h('span', { class: 'm' }, x.done ? ico('check') : h('span', { class: 'ring' })),
-          h('span', { class: 'txt' }, h('span', { text: cap(x.text) }), x.note ? h('small', null, em(cap(x.note))) : '')];
+          h('span', { class: 'txt' }, h('span', { text: cap(tp.title) }), tp.extra ? h('small', { text: tp.extra }) : '', x.note ? h('small', null, em(cap(x.note))) : '')];
         return h('li', { class: x.done ? 'done' : '' }, go ? h('button', { type: 'button', onclick: go }, ...body, chev()) : body);
       };
       parts.push(sec('Việc trong ca', `${done}/${t.items.length} xong`), h('div', { class: 'card tcard' },
@@ -1056,6 +1139,23 @@
     else if (memo.get('summary', 24 * 3600e3)) i.summary = memo.get('summary', 24 * 3600e3);
     const panel = h('div', null, summaryPanel(i.summary));
     const resend = h('div');
+    // chấm công: lượt đang chờ gửi, hoặc lượt vừa bị gắn cờ (mời giải trình, không bắt buộc)
+    const clockBox = h('div');
+    const paintClockBox = () => {
+      if (!alive(clockBox)) { clockSubs.delete(paintClockBox); return; }
+      const wait = CQMEM[CQMEM.length - 1], last = store.get('clock-last:' + S.name);
+      if (wait) {
+        const L = clockLive[wait.k] || {};
+        clockBox.replaceChildren(h('div', { class: 'alert', style: 'margin-bottom:22px' },
+          h('div', { text: `Lượt chấm ${wait.type === 'in' ? 'vào' : 'ra'} lúc ${hm(new Date(wait.at))} ${L.offline ? 'đang chờ có mạng để gửi' : 'đang gửi'}. Giờ vẫn tính lúc bấm.` })));
+      } else if (last && Date.now() - last.at < 3 * 86400000) {
+        clockBox.replaceChildren(h('div', { class: 'alert', style: 'margin-bottom:22px' },
+          h('div', { text: `Lượt chấm ${last.type === 'in' ? 'vào' : 'ra'} lúc ${hm(new Date(last.at))} bị gắn cờ: ${last.flags.join(', ')}.` }),
+          h('button', { class: 'btn', style: 'margin-top:10px', onclick: () => render(back(), h('h2', { class: 'title', text: 'Giải trình chấm công' }), clockNoteBox(last, () => viewHome('back'))) }, 'Giải trình (không bắt buộc)')));
+      } else clockBox.replaceChildren();
+    };
+    clockSubs.add(paintClockBox);
+    paintClockBox();
     const resendItem = h('li', { hidden: true });
     Promise.all([loadShare(), loadSentClosing()]).then(([rec, sent]) => {
       if ((!rec && !sent) || !alive(resend)) return;
@@ -1086,6 +1186,7 @@
     render(
       h('div', { class: 'greet' }, h('p', { class: 'date', text: `${WD[now().getDay()]}, ${pad(now().getDate())}/${pad(now().getMonth() + 1)}` }),
         h('h2', { class: 'title', text: 'Chào ' + firstName(i.name) })),
+      clockBox,
       resend,
       panel,
       h('ul', { class: 'menu' },
@@ -1093,9 +1194,11 @@
         item('Chấm công', viewClock),
         item('Báo cáo chốt ca', viewClosing),
         item('Lịch tuần', () => viewWeek(0)),
+        item('Công thức', viewRecipes),
         resendItem,
         i.isHead ? item('Duyệt công', viewApprovals, i.pendingApprovals ? h('span', { class: 'count', text: i.pendingApprovals }) : null) : null,
         i.isHead ? item('Gửi thông báo', viewPostNotice) : null,
+        i.role === 'chủ quán' ? item('Việc định kỳ', viewRecur) : null,
         pushItem(item),
       ),
       h('ul', { class: 'menu' },
@@ -1105,6 +1208,132 @@
       S.info.summary = sm; S.info.summaryAt = Date.now(); markLoaded('summary');
       viewHome('same');
     });
+  }
+
+  // ---------- công thức (chủ quán nhập ở tab CongThuc, app chỉ xem) ----------
+  const RGROUPS = [['Món', 'Món'], ['BTP cơ bản', 'BTP cơ bản'], ['BTP nâng cao', 'BTP nâng cao'], ['Bảo quản và sử dụng', 'Bảo quản']];
+  let recipeTab = 'Món', recipeQ = '';
+  const fold = s => String(s || '').toLocaleLowerCase('vi').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd');
+  async function viewRecipes() {
+    const body = h('div', null, spinner('Đang tải công thức…'));
+    const q = h('input', { type: 'search', placeholder: 'Tìm món, nguyên liệu…', 'aria-label': 'Tìm công thức', value: recipeQ });
+    const tabs = h('div', { class: 'seg rtabs', role: 'tablist' });
+    render(back(), h('h2', { class: 'title', text: 'Công thức' }), h('div', { class: 'search' }, ico('search'), q), tabs, body);
+    let data = memo.get('recipes', 12 * 3600e3);
+    const draw = () => {
+      if (!data || !alive(body)) return;
+      const groups = RGROUPS.filter(([g]) => g !== 'BTP nâng cao' || data.adv);
+      if (!groups.some(([g]) => g === recipeTab)) recipeTab = 'Món';
+      const k = fold(recipeQ.trim());
+      tabs.hidden = !!k;
+      tabs.replaceChildren(...groups.map(([g, label]) => h('button', { type: 'button', role: 'tab', class: recipeTab === g ? 'on' : '',
+        'aria-selected': recipeTab === g ? 'true' : 'false', onclick: () => { recipeTab = g; draw(); } }, label)));
+      const hit = r => !k || fold(r.name).includes(k) || r.ing.some(([n]) => fold(n).includes(k)) || fold(r.sub).includes(k);
+      const list = data.list.filter(r => (k ? true : r.group === recipeTab) && hit(r));
+      const btpNames = data.list.filter(r => r.group !== 'Món').map(r => r.name);
+      const meta = r => {
+        if (r.group === 'Món') {
+          const uses = r.ing.map(([n]) => n).filter(n => btpNames.some(b => fold(b) === fold(n)));
+          return [r.steps.length ? r.steps.length + ' bước' : '', uses.length ? 'dùng ' + uses.join(', ').toLocaleLowerCase('vi') : ''].filter(Boolean).join(' · ');
+        }
+        return [r.size, r.life ? 'dùng ' + r.life : ''].filter(Boolean).join(' · ');
+      };
+      const item = r => h('li', null, h('button', { onclick: () => viewRecipe(r) },
+        h('span', { class: 'ml' }, r.name, k ? h('span', { class: 'rmeta', text: r.group + (meta(r) ? ' · ' + meta(r) : '') }) : meta(r) ? h('span', { class: 'rmeta', text: meta(r) }) : '')));
+      const out = [];
+      if (!k && recipeTab === 'Bảo quản và sử dụng' && (data.shelf || []).length) {
+        out.push(h('ul', { class: 'shelf card', style: 'padding:0 16px;margin-top:14px' }, data.shelf.map(x => h('li', null,
+          h('div', { class: 'top' }, h('b', { text: x.name }), h('span', { class: 'life', text: x.life || '—' })), x.note ? h('small', { text: x.note }) : null))));
+      }
+      const subs = [...new Set(list.map(r => r.sub))];
+      if (subs.length > 1 || (subs[0] && !k)) subs.forEach(sb => { out.push(h('div', { class: 'rgroup', text: sb || 'Khác' }), h('ul', { class: 'menu' }, list.filter(r => r.sub === sb).map(item))); });
+      else if (list.length) out.push(h('ul', { class: 'menu', style: 'margin-top:14px' }, list.map(item)));
+      if (!out.length) out.push(h('p', { class: 'hint', style: 'margin-top:14px', text: k ? 'Không tìm thấy công thức nào.' : 'Nhóm này chưa có công thức. Chủ quán điền ở tab CongThuc trên Sheet.' }));
+      if (!k && recipeTab === 'BTP nâng cao') out.push(h('p', { class: 'lockline', text: 'Nhóm này chỉ hiện với bậc 2 trở lên, head-barista và chủ quán.' }));
+      body.replaceChildren(...out);
+    };
+    q.addEventListener('input', () => { recipeQ = q.value; draw(); });
+    draw();
+    try {
+      if (!data || !isLoaded('recipes')) { data = await fresh('recipes', {}, 'recipes'); draw(); }
+    } catch (e) { if (!data && alive(body)) body.replaceChildren(h('p', { class: 'alert bad', text: e.message })); }
+  }
+  const RECIPE_IMG = {};
+  async function viewRecipe(r) {
+    const img = h('div');
+    const rows = (list, cls) => h('div', { class: 'ing' + (cls ? ' ' + cls : ''), style: 'margin-top:14px' }, list.map(([k, v]) => h('div', { class: 'srow' }, h('span', { class: 'k', text: k }), h('span', { class: 'v', text: v }))));
+    const info = [r.life && ['Hạn dùng', r.life], r.keep && ['Bảo quản', r.keep]].filter(Boolean);
+    render(h('button', { class: 'back', onclick: viewRecipes }, ico('back'), 'Công thức'),
+      h('h2', { class: 'title', text: r.name }),
+      h('p', { class: 'sub', style: 'margin:0', text: [r.group, r.size].filter(Boolean).join(' · ') }),
+      img,
+      info.length ? rows(info, 'info') : '',
+      r.ing.length ? [h('h3', { style: 'margin-top:18px', text: r.group === 'Món' ? 'Thành phần' : 'Nguyên liệu' }), rows(r.ing)] : '',
+      r.steps.length ? [h('h3', { style: 'margin-top:18px', text: 'Các bước' }), h('ol', { class: 'steps' }, r.steps.map(s => h('li', { text: s })))] : '',
+      r.uses && r.uses.length ? [h('h3', { style: 'margin-top:18px', text: 'Dùng trong món' }), h('div', { class: 'uses' }, r.uses.map(u => h('span', { class: 'chip', text: u })))] : '',
+      r.note ? h('p', { class: 'hint', style: 'margin-top:14px', text: r.note }) : '');
+    if (!r.img) return;
+    img.replaceChildren(spinner('Đang tải ảnh…'));
+    try {
+      const d = RECIPE_IMG[r.id] || (RECIPE_IMG[r.id] = await api('recipeImg', { id: r.id }));
+      if (alive(img)) img.replaceChildren(h('div', { class: 'n-img' }, h('img', { src: d.data, alt: 'Ảnh ' + r.name })));
+    } catch (e) { if (alive(img)) img.replaceChildren(); }
+  }
+
+  // ---------- việc định kỳ (chủ quán) ----------
+  const RWD = ['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN'];
+  async function viewRecur() {
+    render(back(), h('h2', { class: 'title', text: 'Việc định kỳ' }), spinner('Đang tải…'));
+    let list;
+    try { list = await api('recurList'); } catch (e) { render(back(), h('h2', { class: 'title', text: 'Việc định kỳ' }), h('p', { class: 'alert bad', text: e.message })); return; }
+    drawRecur(list);
+  }
+  function drawRecur(list) {
+    render(back(), h('h2', { class: 'title', text: 'Việc định kỳ' }),
+      h('p', { class: 'sub', text: 'Tự hiện trong việc của ca, đúng thứ và đúng ca.' }),
+      list.length ? h('ul', { class: 'menu' }, list.map(r => h('li', null, h('button', { onclick: () => viewRecurEdit(r) },
+        h('span', { class: 'ml' }, r.text, h('span', { class: 'rep', text: r.label + (r.photo ? ' · cần ảnh' : '') })))))) : h('p', { class: 'hint', text: 'Chưa có việc định kỳ nào.' }),
+      h('button', { class: 'add', type: 'button', onclick: () => viewRecurEdit(null) }, ico('add'), 'Thêm việc định kỳ'));
+  }
+  function viewRecurEdit(r) {
+    const F = r ? { repeat: r.repeat, days: r.days.slice(), ca: r.ca, photo: r.photo } : { repeat: 'tuần', days: [], ca: '', photo: true };
+    const text = h('input', { type: 'text', maxlength: 200, placeholder: 'Ví dụ: Bỏ khăn cũ, thay khăn mới', value: r ? r.text : '' });
+    const seg = h('div', { class: 'seg', style: 'margin-bottom:10px' });
+    const days = h('div', { class: 'chips daypick', style: 'margin-top:0' });
+    const cas = h('div', { class: 'chips capick', style: 'margin-top:0' });
+    const sw = h('span', { class: 'sw' + (F.photo ? ' on' : ''), role: 'switch', 'aria-checked': String(F.photo) });
+    const missing = h('p', { class: 'missing' });
+    const toggleDay = d => { F.days = F.days.includes(d) ? F.days.filter(x => x !== d) : F.days.concat(d); draw(); };
+    const draw = () => {
+      seg.replaceChildren(...[['tuần', 'Hằng tuần'], ['tháng', 'Hằng tháng']].map(([k, t]) => h('button', { type: 'button', class: F.repeat === k ? 'on' : '',
+        onclick: () => { if (F.repeat !== k) { F.repeat = k; F.days = []; draw(); } } }, t)));
+      const opts = F.repeat === 'tuần' ? RWD : Array.from({ length: 31 }, (_, i) => String(i + 1));
+      days.replaceChildren(...opts.map(d => h('button', { type: 'button', class: 'chip' + (F.days.includes(d) ? ' on' : ''), 'aria-pressed': String(F.days.includes(d)), onclick: () => toggleDay(d) }, d)));
+      cas.replaceChildren(...['sáng', 'chiều', 'tối'].map(c => h('button', { type: 'button', class: 'chip' + (F.ca === c ? ' on' : ''), onclick: () => { F.ca = c; draw(); } }, cap(c))));
+      const lack = [!text.value.trim() && 'việc cần làm', !F.days.length && (F.repeat === 'tuần' ? 'thứ' : 'ngày'), !F.ca && 'ca'].filter(Boolean);
+      missing.textContent = lack.length ? 'còn thiếu: ' + lack.join(', ') : '';
+      save.disabled = lack.length > 0;
+    };
+    text.addEventListener('input', draw);
+    const save = h('button', { class: 'btn', onclick: async () => {
+      save.disabled = true; save.replaceChildren(h('span', { class: 'spin' }), 'đang lưu…');
+      try { const list = await api('recurSave', { id: r ? r.id : '', text: text.value, repeat: F.repeat, days: F.days, ca: F.ca, photo: F.photo }); toast('Đã lưu'); drawRecur(list); }
+      catch (e) { toast(e.message, true); save.textContent = 'Lưu'; draw(); }
+    } }, 'Lưu');
+    const del = r ? h('button', { class: 'btn ghost danger', style: 'margin-top:0', onclick: async () => {
+      if (!confirm('Xoá việc "' + r.text + '"? Từ nay việc này không tự hiện nữa.')) return;
+      del.disabled = true;
+      try { const list = await api('recurDelete', { id: r.id }); toast('Đã xoá'); drawRecur(list); } catch (e) { toast(e.message, true); del.disabled = false; }
+    } }, 'Xoá việc này') : '';
+    render(h('button', { class: 'back', onclick: viewRecur }, ico('back'), 'Việc định kỳ'),
+      h('h2', { class: 'title', text: r ? 'Sửa việc định kỳ' : 'Thêm việc định kỳ' }),
+      h('label', { class: 'f', text: 'Việc cần làm' }), text,
+      h('label', { class: 'f', text: 'Lặp lại' }), seg, days,
+      h('label', { class: 'f', text: 'Ca' }), cas,
+      h('label', { class: 'swrow', onclick: e => { e.preventDefault(); F.photo = !F.photo; sw.classList.toggle('on', F.photo); sw.setAttribute('aria-checked', String(F.photo)); } },
+        h('span', null, 'Cần ảnh kết quả', h('small', { text: 'Tắt thì chỉ cần bấm "đã xong"' })), sw),
+      missing, save, del);
+    draw();
   }
 
   // ---------- lịch tuần ----------
@@ -1183,6 +1412,90 @@
   }
 
   // ---------- chấm công ----------
+  // ---------- chấm công: bấm là ghi giờ ngay, selfie + vị trí gửi ngầm phía sau ----------
+  // Mỗi lượt bấm là một "việc chờ gửi" cất trong máy (IndexedDB, kèm ảnh). Mất mạng / tắt app thì lần mở sau gửi tiếp,
+  // giờ vẫn tính lúc bấm; tới máy chủ trễ quá 5 phút thì máy chủ gắn cờ "gửi muộn".
+  const CQ = () => 'clockq:' + S.name;
+  let CQMEM = [];             // bản sao trong bộ nhớ của hàng chờ (để trang chủ hiện trạng thái ngay)
+  const clockLive = {};       // k → {selfie, loc, result, error, offline}
+  const clockLocP = {};       // k → Promise vị trí (chỉ có trong lần mở app này)
+  const clockSubs = new Set();
+  const clockEmit = () => clockSubs.forEach(f => { try { f(); } catch (e) { /* bỏ qua */ } });
+  let clockRunning = false, clockRetry = null;
+  const NET_ERR = /Không kết nối được máy chủ/;
+  async function loadClockQueue() { CQMEM = (S.name && (await DB.get(CQ()))) || []; return CQMEM; }
+  async function saveClockQueue() { await DB.set(CQ(), CQMEM); }
+  // trạng thái trong ca nhìn từ máy: lượt chờ gửi cuối cùng thắng số liệu máy chủ
+  function clockOverlay(sm0) {
+    const last = CQMEM[CQMEM.length - 1];
+    if (!last || !S.info) return;
+    S.info.openSince = last.type === 'in' ? last.at : null;
+    const sm = sm0 || S.info.summary;
+    if (sm && sm.today) sm.today.clock = last.type === 'in' ? { state: 'in', since: last.at } : { state: 'out' };
+  }
+  async function runClockQueue() {
+    if (clockRunning || !S.name) return;
+    clockRunning = true;
+    clearTimeout(clockRetry);
+    try {
+      await loadClockQueue();
+      while (CQMEM.length) {
+        const j = CQMEM[0];
+        const live = clockLive[j.k] || (clockLive[j.k] = {});
+        live.offline = false;
+        // 1. selfie: đợi lượt tải đang chạy, không có thì tải lại (tối đa 2 lần)
+        if (!j.selfieId && !j.selfieErr && j.file) {
+          live.selfie = 'load'; clockEmit();
+          try {
+            j.selfieId = upPending.has(j.file) ? await upPending.get(j.file) : await upload(j.file, 'selfie ' + (j.type === 'in' ? 'vào' : 'ra'));
+          } catch (e) {
+            if (!navigator.onLine || NET_ERR.test(e.message)) { live.offline = true; live.selfie = 'wait'; clockEmit(); break; }
+            j.tries = (j.tries || 0) + 1;
+            if (j.tries >= 2) j.selfieErr = 'không tải lên được';
+            await saveClockQueue();
+            continue;
+          }
+          j.file = null; // đã có mã ảnh: khỏi giữ ảnh trong máy
+          await saveClockQueue();
+        }
+        live.selfie = j.selfieId ? 'ok' : 'err';
+        // 2. vị trí: lấy lúc mở màn chấm công (chỉ có trong lần mở app này)
+        if (!j.locDone) {
+          live.loc = 'load'; clockEmit();
+          j.loc = clockLocP[j.k] ? await clockLocP[j.k] : null;
+          j.locDone = true;
+          await saveClockQueue();
+        }
+        live.loc = j.loc ? 'ok' : 'none'; clockEmit();
+        // 3. gửi lên máy chủ
+        let r;
+        try {
+          r = await api('clock', { type: j.type, at: j.at, selfieId: j.selfieId || '', selfieErr: j.selfieErr || '', loc: j.loc || null });
+        } catch (e) {
+          if (NET_ERR.test(e.message)) { live.offline = true; clockEmit(); break; }
+          live.error = e.message;
+          toast('Chấm công lúc ' + hm(new Date(j.at)) + ' không ghi được: ' + e.message, true);
+        }
+        CQMEM.shift();
+        await saveClockQueue();
+        if (r) {
+          live.result = r;
+          if (r.flags.length) store.set('clock-last:' + S.name, { id: r.id, type: r.type, at: r.time, flags: r.flags });
+          else store.set('clock-last:' + S.name, null);
+        }
+        clockEmit();
+      }
+    } finally {
+      clockRunning = false;
+      if (CQMEM.length) clockRetry = setTimeout(runClockQueue, 30000);
+      else {
+        loaded.keys.delete('summary');
+        refreshInfo().then(() => { clockOverlay(); clockEmit(); }).catch(() => {});
+      }
+    }
+  }
+  window.addEventListener('online', () => { if (CQMEM.length) runClockQueue(); });
+
   function getLocation() {
     return new Promise(res => {
       if (!navigator.geolocation) return res(null);
@@ -1195,47 +1508,140 @@
   }
 
   function viewClock() {
+    clockOverlay();
     const type = S.info.openSince ? 'out' : 'in';
     const verb = type === 'in' ? 'Chấm vào' : 'Chấm ra';
     const locP = getLocation(); // xin vị trí ngay khi mở màn hình
     const store = {};
     const status = h('p', { class: 'sub' });
-    let sending = false;
     const slot = photoSlot(store, 'selfie', 'selfie ' + verb.toLowerCase(), { selfie: true, wide: true, required: true, onChange: () => {
-      const s = store.selfie;
-      btn.disabled = !hasPhoto(s) || sending;
+      btn.disabled = !(store.selfie && store.selfie.file);
     } });
     const btn = h('button', { class: 'btn', disabled: true, onclick: async () => {
-      sending = true; btn.disabled = true;
-      try {
-        await waitUploads(store, btn);
-        btn.replaceChildren(h('span', { class: 'spin' }), 'đang lấy vị trí và gửi…');
-        const loc = await locP;
-        const r = await api('clock', { type, selfieId: store.selfie.id, loc });
-        await refreshInfo().catch(() => {});
-        viewClockDone(r);
-      } catch (e) {
-        toast(e.message, true);
-        sending = false; btn.disabled = false; btn.textContent = verb;
-      }
+      btn.disabled = true;
+      const s = store.selfie;
+      const j = { k: 'c' + Date.now(), type, at: now().getTime(), selfieId: s.id || '', file: s.id ? null : s.file };
+      clockLocP[j.k] = locP;
+      clockLive[j.k] = { selfie: s.id ? 'ok' : 'load', loc: 'load' };
+      await loadClockQueue();
+      CQMEM.push(j);
+      await saveClockQueue();
+      clockOverlay();
+      if (navigator.vibrate) navigator.vibrate(10);
+      viewClockDone(j);
+      runClockQueue();
     } }, verb);
-    status.textContent = type === 'in' ? 'Chụp selfie rồi bấm chấm vào. Giờ lấy từ máy chủ.'
+    status.textContent = type === 'in' ? 'Chụp selfie rồi bấm chấm vào. Giờ ghi đúng lúc bấm, ảnh và vị trí tự gửi sau.'
       : `Đang trong ca từ ${hm(new Date(S.info.openSince))}. Chụp selfie rồi bấm chấm ra.`;
     render(back(), h('h2', { class: 'title', text: 'Chấm công' }), status,
       h('div', { class: 'photos' }, slot), btn,
-      h('p', { class: 'hint', text: 'Nếu điện thoại hỏi quyền vị trí, chọn Cho phép. Không cho phép vẫn chấm được, head-barista sẽ xem lại.' }));
+      h('p', { class: 'hint', text: 'Nếu điện thoại hỏi quyền vị trí, chọn Cho phép. Không cho phép vẫn chấm được, người duyệt sẽ xem lại.' }),
+      h('ul', { class: 'menu', style: 'margin-top:22px' }, h('li', null, h('button', { onclick: viewMakeup },
+        h('span', { class: 'ml' }, 'Quên chấm công ca trước?', h('span', { class: 'rmeta', text: 'Chấm bù trong 3 ngày, head-barista duyệt' }))))));
   }
 
-  function viewClockDone(r) {
-    const t = new Date(r.time);
+  // Ô giải trình cho lượt bị gắn cờ (không bắt buộc). onDone gọi sau khi gửi hoặc bỏ qua.
+  function clockNoteBox(last, onDone) {
+    const ta = h('textarea', { maxlength: 500, placeholder: 'Chỉ ghi khi giờ trên app chưa đúng. Ví dụ: em tới 13:00, mạng lỗi nên chấm muộn.' });
+    const send = h('button', { class: 'btn', onclick: async () => {
+      if (!ta.value.trim()) { toast('Gõ giải trình trước, hoặc bấm Bỏ qua', true); return; }
+      send.disabled = true; send.replaceChildren(h('span', { class: 'spin' }), 'đang gửi…');
+      try { await api('clockNote', { id: last.id, note: ta.value }); store.set('clock-last:' + S.name, null); toast('Đã gửi giải trình'); onDone(); }
+      catch (e) { toast(e.message, true); send.disabled = false; send.textContent = 'Gửi giải trình'; }
+    } }, 'Gửi giải trình');
+    return h('div', null,
+      h('div', { class: 'alert' }, h('div', { text: `Lượt ${last.type === 'in' ? 'vào' : 'ra'} lúc ${hm(new Date(last.at))} được ghi chú để duyệt lại:` }),
+        h('ul', null, last.flags.map(f => h('li', { text: f })))),
+      h('label', { class: 'f' }, 'Giải trình ', h('span', { class: 'optl', text: '· không bắt buộc' })), ta,
+      h('p', { class: 'hint', text: `Không ghi gì thì lượt này được duyệt theo đúng giờ trên app (${hm(new Date(last.at))}).` }),
+      send, h('button', { class: 'linkbtn quiet', type: 'button', onclick: () => { store.set('clock-last:' + S.name, null); onDone(); } }, 'Bỏ qua'));
+  }
+
+  function viewClockDone(j) {
+    const t = new Date(j.at);
+    const list = h('ul', { class: 'bgsend' });
+    const tail = h('div');
+    const st = (cls, text, spin) => h('span', { class: 'st' + (cls ? ' ' + cls : '') }, spin ? h('span', { class: 'spin' }) : '', text);
+    const paint = () => {
+      if (!alive(list)) { clockSubs.delete(paint); return; }
+      const L = clockLive[j.k] || {}, r = L.result;
+      const selfie = L.selfie === 'ok' || (r && r.selfie) ? st('ok', 'đã gửi') : L.selfie === 'err' ? st('warn', 'không gửi được') : L.offline ? st('', 'chờ có mạng') : st('', 'đang gửi', true);
+      let loc;
+      if (r) loc = !r.loc ? st('warn', 'không lấy được') : r.distance !== '' && r.distance !== null && r.distance !== undefined
+        ? st(r.flags.some(f => /cách quán|vị trí/.test(f)) ? 'warn' : 'ok', (r.flags.some(f => /cách quán/.test(f)) ? 'cách quán ' : 'ở quán · ') + r.distance + ' m') : st('ok', 'đã gửi');
+      else loc = L.loc === 'none' ? st('warn', 'không lấy được') : L.loc === 'ok' ? st('', L.offline ? 'chờ có mạng' : 'đang gửi', !L.offline) : st('', 'đang lấy', true);
+      list.replaceChildren(h('li', null, 'Ảnh selfie', selfie), h('li', null, 'Vị trí', loc));
+      if (L.error) tail.replaceChildren(h('p', { class: 'alert bad', text: L.error }), h('button', { class: 'btn', onclick: () => viewHome() }, 'Về trang chính'));
+      else if (r && r.flags.length) tail.replaceChildren(clockNoteBox({ id: r.id, type: r.type, at: r.time, flags: r.flags }, () => viewHome()));
+      else if (r) tail.replaceChildren(h('p', { class: 'hint ok', style: 'margin-top:12px', text: 'Mọi thứ đều khớp.' }), h('button', { class: 'btn', onclick: () => viewHome() }, 'Về trang chính'));
+      else tail.replaceChildren(L.offline ? h('p', { class: 'hint', style: 'margin-top:12px', text: 'Chưa có mạng. App tự gửi khi có mạng, giờ vẫn tính lúc bấm.' }) : '',
+        h('button', { class: 'btn', onclick: () => viewHome() }, 'Về trang chính'));
+    };
+    clockSubs.add(paint);
     render(back(),
-      h('div', { class: 'big-ok', text: 'Đã gửi' }),
-      h('h2', { class: 'title', text: `${r.type === 'in' ? 'Vào ca' : 'Ra ca'} lúc ${hm(t)}` }),
-      r.flags.length
-        ? h('div', { class: 'alert' }, h('div', { text: 'Lượt này được ghi chú để head-barista xem lại:' }),
-          h('ul', null, r.flags.map(f => h('li', { text: f }))))
-        : h('p', { class: 'hint ok', text: 'Mọi thứ đều khớp.' }),
-      h('button', { class: 'btn', onclick: viewHome }, 'Về trang chính'));
+      h('div', { class: 'big-ok', text: j.type === 'in' ? 'Đã chấm vào' : 'Đã chấm ra' }),
+      h('h2', { class: 'title', text: `${j.type === 'in' ? 'Vào ca' : 'Ra ca'} lúc ${hm(t)}` }),
+      h('p', { class: 'sub', style: 'margin-bottom:0', text: 'Giờ đã được ghi. Bạn có thể đi làm việc, app tự gửi nốt phần còn lại.' }),
+      list, tail);
+    paint();
+  }
+
+  // ---------- chấm bù (quên chấm ca trong 3 ngày gần nhất) ----------
+  async function viewMakeup() {
+    render(back(), h('h2', { class: 'title', text: 'Chấm bù' }), spinner('Đang tải ca của bạn…'));
+    let opts;
+    try { opts = await api('makeupOptions'); } catch (e) { render(back(), h('h2', { class: 'title', text: 'Chấm bù' }), h('p', { class: 'alert bad', text: e.message })); return; }
+    if (!opts.length) {
+      render(back(), h('h2', { class: 'title', text: 'Chấm bù' }), h('p', { class: 'sub', text: 'Trong 3 ngày qua bạn không có ca nào thiếu giờ chấm.' }),
+        h('button', { class: 'btn', onclick: viewClock }, 'Quay lại chấm công'));
+      return;
+    }
+    const WDS = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7'];
+    const label = o => { const p = o.date.split('-'); const d = new Date(+p[0], p[1] - 1, +p[2]); return `${WDS[d.getDay()]} ${p[2]}/${p[1]} · ${o.startHM}–${o.endHM}`; };
+    const F = { o: opts[0], kind: '', reason: '' };
+    const tin = h('input', { type: 'time', class: 'tin' }), tout = h('input', { type: 'time', class: 'tin' });
+    const reason = h('textarea', { maxlength: 300, placeholder: 'Ví dụ: dọn xong vội về, quên bấm chấm ra' });
+    const chips = h('div', { class: 'chips' });
+    const seg = h('div', { class: 'seg' });
+    const range = h('div', { class: 'arange', style: 'margin-top:12px' });
+    const missing = h('p', { class: 'missing' });
+    const kinds = o => [['in', 'Vào'], ['out', 'Ra'], ['both', 'Cả hai']].filter(([k]) =>
+      k === 'both' ? !o.inTime && !o.outTime : k === 'in' ? !o.inTime : !o.outTime || o.open);
+    const draw = () => {
+      chips.replaceChildren(...opts.map(o => h('button', { type: 'button', class: 'chip' + (F.o === o ? ' on' : ''), onclick: () => { F.o = o; F.kind = ''; draw(); } }, label(o))));
+      const ks = kinds(F.o);
+      if (!ks.some(([k]) => k === F.kind)) F.kind = ks.length === 1 ? ks[0][0] : (ks.find(([k]) => k === 'both') || ks.find(([k]) => k === 'out') || ks[0] || [''])[0];
+      seg.replaceChildren(...ks.map(([k, t]) => h('button', { type: 'button', class: F.kind === k ? 'on' : '', onclick: () => { F.kind = k; draw(); } }, t)));
+      const o = F.o;
+      if (o.inTime && F.kind === 'out') { tin.value = hm(new Date(o.inTime)); tin.disabled = true; } else { tin.disabled = F.kind === 'out'; if (tin.disabled) tin.value = ''; else if (!tin.value) tin.value = o.startHM; }
+      if (o.outTime && F.kind === 'in') { tout.value = hm(new Date(o.outTime)); tout.disabled = true; } else { tout.disabled = F.kind === 'in'; if (tout.disabled) tout.value = ''; else if (!tout.value) tout.value = o.endHM; }
+      range.replaceChildren(h('label', null, h('span', { text: o.inTime && F.kind === 'out' ? 'Giờ vào (đã chấm)' : 'Giờ vào' }), tin),
+        h('span', { class: 'arr', text: '→' }), h('label', null, h('span', { text: o.outTime && F.kind === 'in' ? 'Giờ ra (đã chấm)' : 'Giờ ra' }), tout));
+      check();
+    };
+    const check = () => {
+      const lack = [!F.kind && 'vào / ra', (F.kind === 'in' || F.kind === 'both') && !tin.value && 'giờ vào',
+        (F.kind === 'out' || F.kind === 'both') && !tout.value && 'giờ ra', reason.value.trim().length < 5 && 'lý do'].filter(Boolean);
+      missing.textContent = lack.length ? 'còn thiếu: ' + lack.join(', ') : '';
+      submit.disabled = lack.length > 0;
+    };
+    [tin, tout].forEach(x => x.addEventListener('change', check));
+    reason.addEventListener('input', check);
+    const submit = h('button', { class: 'btn', onclick: async () => {
+      submit.disabled = true; submit.replaceChildren(h('span', { class: 'spin' }), 'đang gửi…');
+      try {
+        await api('makeup', { date: F.o.date, startHM: F.o.startHM, kind: F.kind, inTime: tin.value.slice(0, 5), outTime: tout.value.slice(0, 5), reason: reason.value });
+        toast('Đã gửi chấm bù, chờ head-barista duyệt');
+        await refreshInfo().catch(() => {});
+        viewHome('back');
+      } catch (e) { toast(e.message, true); submit.textContent = 'Gửi để duyệt'; check(); }
+    } }, 'Gửi để duyệt');
+    render(back(), h('h2', { class: 'title', text: 'Chấm bù' }),
+      h('p', { class: 'sub', text: 'Chọn ca bạn quên chấm. Lượt này sẽ được head-barista duyệt.' }),
+      h('label', { class: 'f', text: 'Ca nào' }), chips,
+      h('label', { class: 'f', text: 'Quên chấm' }), seg, range,
+      h('label', { class: 'f', text: 'Lý do (bắt buộc)' }), reason, missing, submit);
+    draw();
   }
 
   // ---------- bàn giao (dùng chung đầu ca / chốt ca) ----------
@@ -1252,6 +1658,11 @@
           const ta = h('textarea', { placeholder: 'Ghi lý do, ví dụ: trân châu còn đủ, không cần nấu', value: sk.reason });
           ta.addEventListener('input', () => { sk.reason = ta.value; onChange(); });
           body.replaceChildren(h('label', { class: 'f', text: 'Lý do không làm (bắt buộc)' }), ta);
+        } else if (t.noPhoto) {
+          // việc không cần ảnh (đẩy bán, việc định kỳ chủ quán tắt "cần ảnh"): bấm "đã xong"
+          const dn = store['done:' + t.id] === true;
+          body.replaceChildren(h('div', { class: 'chips', style: 'margin-top:10px' }, h('button', { type: 'button', class: 'chip' + (dn ? ' on' : ''), 'aria-pressed': String(dn),
+            onclick: () => { store['done:' + t.id] = !dn; draw(); onChange(); } }, dn ? ico('check') : '', 'Đã xong')));
         } else {
           body.replaceChildren(h('div', { class: 'photos', style: 'margin-top:10px' },
             photoSlot(store, 'task:' + t.id, 'việc: ' + t.text.slice(0, 40), { onChange })));
@@ -1261,8 +1672,10 @@
       draw();
       const toTxt = t.to && t.to.length ? ' · cho ' + t.to.map(firstName).join(', ') : ' · cho cả ca sau';
       return h('div', { class: 'card' },
-        h('div', { text: t.text }),
-        h('div', { class: 'meta' }, em(`${firstName(t.from)} giao${t.at ? ' lúc ' + hm(new Date(t.at)) : ''}${toTxt}`)),
+        h('div', null, taskParts(t.text).title, t.recur ? h('span', { class: 'recur', text: 'định kỳ' }) : ''),
+        taskParts(t.text).extra ? h('div', { class: 'meta', text: taskParts(t.text).extra }) : '',
+        h('div', { class: 'meta' }, em(t.recur ? cap(t.rule || 'việc định kỳ') + (t.noPhoto ? '' : ' · chụp ảnh khi xong')
+          : `${firstName(t.from)} giao${t.at ? ' lúc ' + hm(new Date(t.at)) : ''}${toTxt}${t.noPhoto ? ' · không cần ảnh' : ''}`)),
         body, toggle);
     }));
   }
@@ -1274,6 +1687,7 @@
   const completedTasks = (tasks, store) => tasks.map(t => {
     const sk = skipOf(store, t);
     if (sk) return sk.reason.trim().length >= 5 ? { id: t.id, skip: sk.reason.trim() } : null;
+    if (t.noPhoto) return store['done:' + t.id] === true ? { id: t.id, done: true } : null;
     return store['task:' + t.id] && store['task:' + t.id].id ? { id: t.id, photoId: store['task:' + t.id].id } : null;
   }).filter(Boolean);
   const skipLacking = (tasks, store) => tasks.filter(t => { const sk = skipOf(store, t); return sk && sk.reason.trim().length < 5; })
@@ -1313,7 +1727,7 @@
       const ok = completedTasks([t], store).length > 0 || hasPhoto(store['task:' + t.id]);
       submit.disabled = !ok;
       missing.textContent = ok ? '' : skipLacking([t], store).length
-        ? 'ghi lý do không làm (ít nhất vài chữ)' : 'chụp ảnh kết quả, hoặc bấm "không làm việc này" và ghi lý do';
+        ? 'ghi lý do không làm (ít nhất vài chữ)' : t.noPhoto ? 'bấm "Đã xong", hoặc "không làm việc này" và ghi lý do' : 'chụp ảnh kết quả, hoặc bấm "không làm việc này" và ghi lý do';
     };
     render(back(), h('h2', { class: 'title', text: 'Báo việc đã làm' }),
       h('p', { class: 'sub', text: 'Báo xong ở đây thì lúc chốt ca việc này và ảnh tự vào báo cáo, không cần báo lại.' }),
@@ -1391,7 +1805,7 @@
       h('p', { class: 'hint', text: closingRule() }));
     return true;
   }
-  // Bảng tra hạn sử dụng (CaiDat cột AF:AH) hiện dạng bảng nổi
+  // Bảng tra hạn sử dụng (tab MatHang) hiện dạng bảng nổi
   function openSheet(title, body) {
     let gone = false;
     const close = () => {
@@ -1416,13 +1830,13 @@
     openSheet('Bảng tra hạn sử dụng', list.length
       ? h('ul', { class: 'shelf' }, list.map(x => h('li', null, h('div', { class: 'top' }, h('b', { text: x.name }), h('span', { class: 'life', text: x.life || '' })),
           x.note ? h('small', { text: x.note }) : null)))
-      : h('p', { class: 'hint', text: 'Chưa có bảng tra. Chủ quán điền ở tab CaiDat, cột AF:AH.' }));
+      : h('p', { class: 'hint', text: 'Chưa có bảng tra. Chủ quán điền số ngày dùng ở tab MatHang.' }));
   }
   const shelfLink = () => h('button', { type: 'button', class: 'linkbtn shelfbtn', onclick: showShelf }, 'Bảng tra hạn sử dụng');
 
   async function viewClosing(opt) {
     const ed = opt && opt.editOf ? opt : null;
-    if (!ed && await closingGate()) return;
+    if (!ed && !(opt && opt.again) && await closingGate()) return;
     if (!ed && !memo.get('tasks', 14 * 3600e3)) render(back(), h('h2', { class: 'title', text: 'Báo cáo chốt ca' }), spinner('Đang tải…'));
     let tasks = [];
     // sửa: việc bàn giao đã báo xong giữ nguyên ở máy chủ, không báo lại
@@ -1590,7 +2004,7 @@
       }));
     }
 
-    // tồn: đơn vị theo Sheet (CaiDat), nhân viên không đổi; số lẻ dùng dấu chấm
+    // tồn: đơn vị theo Sheet (MatHang), nhân viên không đổi; số lẻ dùng dấu chấm
     const numIn = v => {
       let x = String(v === undefined || v === null ? '' : v).replace(',', '.').replace(/[^\d.]/g, '');
       const k = x.indexOf('.');
@@ -1599,44 +2013,137 @@
     };
     const unitTag = u => u ? h('span', { class: 'unit', text: u }) : null;
     const ymd = d => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
-    // hạn dùng (không bắt buộc): ca tối hiện sẵn ô ngày; ca trong ngày bấm "Ghi hạn" mới hiện
+    // hạn dùng (không bắt buộc, mặt hàng chưa có "số ngày dùng" trong MatHang): ca tối hiện sẵn ô ngày; ca trong ngày bấm "+ hạn dùng" mới hiện
+    const early = !evening && !!F.early;
+    const showDates = evening || early;
     const expField = (get, set, name) => {
       const inp = h('input', { type: 'date', class: 'exp', value: get() || '', 'aria-label': 'hạn sử dụng ' + name });
       const paintExp = () => inp.classList.toggle('past', !!inp.value && inp.value < ymd(now()));
       inp.addEventListener('change', () => { set(inp.value); paintExp(); save(); });
       paintExp();
-      const wrap = h('label', { class: 'expbox', hidden: !evening && !get() }, h('span', { text: 'Hạn dùng' }), inp);
+      const wrap = h('label', { class: 'expbox', hidden: !showDates && !get() }, h('span', { text: 'Hạn dùng' }), inp);
       // nút "+ hạn dùng" nằm dưới tên món để các ô số luôn thẳng hàng
-      const chip = evening || get() ? null : h('button', { type: 'button', class: 'linkbtn expchip', onclick: () => { chip.remove(); wrap.hidden = false; } }, '+ hạn dùng');
+      const chip = showDates || get() ? null : h('button', { type: 'button', class: 'linkbtn expchip', onclick: () => { chip.remove(); wrap.hidden = false; } }, '+ hạn dùng');
       return { chip, wrap };
+    };
+    // v35 · định mức của ngày bán kế tiếp (ca tối / đóng cửa sớm: ngày mai) và hạn dùng tính từ ngày làm (tab MatHang)
+    const rules = c.rules || {};
+    const ruleOf = name => rules[String(name).toLowerCase()] || null;
+    const d0 = new Date(now().getTime() - (now().getHours() < 6 ? 86400000 : 0)); d0.setHours(0, 0, 0, 0);
+    const sellDay = new Date(d0.getFullYear(), d0.getMonth(), d0.getDate() + (showDates ? 1 : 0));
+    const weekend = sellDay.getDay() === 0 || sellDay.getDay() === 6;
+    const parOf = name => { const r = ruleOf(name); if (!r) return null; const p = weekend ? r.we : r.wk; return p === null || p === undefined ? null : p; };
+    const hasPar = items.concat(showDates ? (c.evening || []) : []).some(it => parOf(it.name) !== null);
+    const parHint = hasPar ? `Định mức theo ${showDates ? 'ngày mai' : 'hôm nay'} (${WD[sellDay.getDay()].toLowerCase()}, ${weekend ? 'cuối tuần' : 'ngày thường'}).` : '';
+    const ymdAdd = (v, n) => { const p = v.split('-'); return ymd(new Date(+p[0], p[1] - 1, +p[2] + n)); };
+    const dayDiff = (a, b) => { const pa = a.split('-'), pb = b.split('-'); return Math.round((new Date(+pa[0], pa[1] - 1, +pa[2]) - new Date(+pb[0], pb[1] - 1, +pb[2])) / 86400000); };
+    const dmy = v => { const p = String(v || '').split('-'); return p.length === 3 ? p[2] + '/' + p[1] : ''; };
+    // hạn của một mặt hàng: tính từ ngày làm khi MatHang có số ngày dùng, không thì lấy hạn ghi tay
+    const expOf = (name, st) => { const r = ruleOf(name); return r && r.days && st.mfg ? ymdAdd(st.mfg, r.days) : st.exp || ''; };
+    // quá hạn (hạn ≤ hôm nay) · sắp hết: hàng dùng trên 3 ngày báo khi còn ≤ 2 ngày, hàng hạn ngắn chỉ báo ngày cuối
+    const expState = (name, st) => {
+      const exp = expOf(name, st);
+      if (!exp) return null;
+      const left = dayDiff(exp, ymd(now())), r = ruleOf(name);
+      if (left <= 0) return { exp, left, kind: 'bad', text: left === 0 ? 'hết hạn hôm nay' : `quá hạn ${-left} ngày` };
+      const long = r && r.days ? r.days > 3 : left > 3;
+      if (long ? left <= 2 : left === 1) return { exp, left, kind: 'near', text: (left === 1 ? 'hết hạn ngày mai' : `còn ${left} ngày`) + ' · đẩy bán' };
+      return { exp, left, kind: 'ok', text: '' };
+    };
+    const underOf = (name, left) => { const p = parOf(name); return p !== null && left !== '' && left !== '.' && Number(left) < p; };
+    const fmtQ = n => String(Math.round(n * 100) / 100);
+    const WHY_STOCK = ['Hết nguyên liệu', 'Không kịp làm', 'Cần đặt thêm'];
+    F.pushSell = Array.isArray(F.pushSell) ? F.pushSell : [];
+    const stockRefs = [];
+    // một dòng tồn. kind 's' = tồn nhanh (làm thêm hoặc lý do), 'e' = nguyên liệu ca tối / kiểm kê (chỉ lý do)
+    const stockRow = (it, st, kind, onLeft) => {
+      const r = ruleOf(it.name), p = parOf(it.name), unit = it.unit || '';
+      const inp = h('input', { type: 'text', inputmode: 'decimal', autocomplete: 'off', value: st.left, 'aria-label': 'còn lại ' + it.name + (unit ? ' (' + unit + ')' : '') });
+      inp.addEventListener('input', () => { st.left = numIn(inp.value); inp.value = st.left; if (onLeft) onLeft(st.left); paint(); update(); });
+      const fl = h('div', { class: 'fl' });
+      const rin = h('input', { type: 'text', inputmode: 'decimal', placeholder: '0', autocomplete: 'off', value: st.refill || '', style: 'width:84px;text-align:right;padding:10px' });
+      rin.addEventListener('input', () => { st.refill = numIn(rin.value); rin.value = st.refill; update(); });
+      const refBox = h('div', { class: 'refill' }, h('span', { class: 'par', style: 'flex:1', text: kind === 's' && !underOf(it.name, st.left) ? 'Đã làm mới' : 'Đã làm thêm' }), rin, unitTag(unit) || h('span', { class: 'unit' }));
+      const whyTa = h('textarea', { placeholder: kind === 's' ? 'Lý do không làm thêm, ví dụ: hết whipping cream' : 'Lý do dưới định mức, ví dụ: chưa tới hàng', value: st.why || '' });
+      whyTa.addEventListener('input', () => { st.why = whyTa.value; drawWhy(); update(); });
+      const whyChips = h('div', { class: 'chips', style: 'margin:0 0 8px' });
+      const drawWhy = () => whyChips.replaceChildren(...WHY_STOCK.map(w => h('button', { type: 'button', class: 'chip sm' + (st.why === w ? ' on' : ''),
+        onclick: () => { st.why = st.why === w ? '' : w; whyTa.value = st.why; drawWhy(); update(); } }, w)));
+      drawWhy();
+      const whyBox = h('div', { class: 'why' }, whyChips, whyTa);
+      // ngày làm / ngày mở (mặt hàng có số ngày dùng) hoặc hạn dùng ghi tay
+      let dateBox, chip = null;
+      const calc = h('span', { class: 'calc' });
+      if (r && r.days) {
+        const di = h('input', { type: 'date', class: 'dt', value: st.mfg || '', max: ymd(now()), 'aria-label': (r.from === 'ngày mở' ? 'ngày mở ' : 'ngày làm ') + it.name });
+        di.addEventListener('change', () => { st.mfg = di.value; paint(); update(); });
+        dateBox = h('div', { class: 'mfg', hidden: !showDates && !st.mfg }, h('span', { text: r.from === 'ngày mở' ? 'Ngày mở' : 'Ngày làm' }), di, calc);
+        dateBox.input = di;
+        chip = showDates || st.mfg ? null : h('button', { type: 'button', class: 'linkbtn expchip', onclick: () => { chip.remove(); dateBox.hidden = false; } }, r.from === 'ngày mở' ? '+ ngày mở' : '+ ngày làm');
+      } else {
+        const ex = expField(() => st.exp, v => { st.exp = v; paint(); update(); }, it.name);
+        dateBox = ex.wrap; chip = ex.chip;
+      }
+      const acts = h('div', { style: 'flex-basis:100%' });
+      const row = h('div', { class: 'stock' },
+        h('div', { class: 'name' }, h('span', { text: it.name }), p !== null ? h('span', { class: 'par', text: `định mức ${fmtQ(p)}${unit ? ' ' + unit : ''}` }) : '', chip),
+        h('div', { class: 'mlbox' }, inp, unitTag(unit) || h('span', { class: 'unit' })),
+        fl, refBox, whyBox, dateBox, acts);
+      function paint() {
+        const under = underOf(it.name, st.left);
+        row.classList.toggle('under', under);
+        if (p === null || st.left === '' || st.left === '.') { fl.hidden = true; }
+        else if (under) {
+          fl.hidden = false; fl.className = 'fl warn';
+          fl.replaceChildren(`Dưới định mức ${fmtQ(p - Number(st.left))}${unit ? ' ' + unit : ''}`,
+            kind === 's' ? h('button', { type: 'button', class: 'linkbtn', onclick: () => { st.whyOn = !st.whyOn; if (st.whyOn) { st.refill = ''; rin.value = ''; } else { st.why = ''; whyTa.value = ''; drawWhy(); } paint(); update(); } },
+              st.whyOn ? 'Có làm thêm' : 'Không làm') : '');
+        } else { fl.hidden = false; fl.className = 'fl ok'; fl.replaceChildren('Đủ định mức'); }
+        // tồn nhanh: dưới định mức → ô "đã làm thêm" (hoặc lý do); ca tối vẫn ghi được "đã làm mới" như cũ
+        refBox.hidden = kind !== 's' || (under ? !!st.whyOn : !(evening && st.on));
+        refBox.firstChild.textContent = under ? 'Đã làm thêm' : 'Đã làm mới';
+        whyBox.hidden = !under || (kind === 's' && !st.whyOn);
+        const es = expState(it.name, st);
+        const expTxt = es ? [h('span', null, 'hết hạn ', h('b', { text: dmy(es.exp) }))].concat(es.text ? [h('span', { class: 'pill warn', text: es.text })] : []) : [];
+        if (r && r.days) {
+          calc.replaceChildren(...[].concat(expTxt));
+          if (dateBox.input) dateBox.input.style.cssText = es && es.kind === 'bad' ? 'border-color:var(--warn);color:var(--warn);background:var(--warn-bg)' : '';
+        }
+        const already = F.discards.some(d => d.name === it.name && /hết hạn/i.test(d.reason || ''));
+        const sold = F.pushSell.some(x => x.item === it.name);
+        acts.replaceChildren(
+          es && es.kind === 'bad' && !(r && r.days) ? h('div', { class: 'fl warn' }, h('span', { class: 'pill warn', text: es.text })) : '',
+          es && es.kind === 'bad' ? (already ? h('p', { class: 'hint', text: 'Đã thêm vào mục Hủy.' }) : h('button', { type: 'button', class: 'btn sm no', onclick: () => {
+            F.discards.push({ kind: 'nvl', name: it.name, qty: st.left && st.left !== '.' ? st.left : '', unit, reason: 'Hết hạn' });
+            drawHuy(); update(); paint(); toast('Đã thêm ' + it.name + ' vào mục Hủy, kiểm tra số lượng hủy');
+          } }, 'Đưa vào mục Hủy')) : '',
+          es && es.kind === 'near' && !(r && r.days) ? h('div', { class: 'fl warn' }, h('span', { class: 'pill warn', text: es.text })) : '',
+          es && es.kind === 'near' ? (sold ? h('p', { class: 'hint', text: 'Đã bàn giao đẩy bán.' })
+            : h('button', { type: 'button', class: 'btn sm ghost', onclick: () => openPushSell(it, st, es, paint) }, 'Bàn giao đẩy bán')) : '');
+        acts.hidden = !acts.childNodes.length;
+      }
+      if (kind === 's' && evening) {
+        const chipOn = h('button', { type: 'button', class: 'chip' + (st.on ? ' on' : ''), onclick: () => {
+          st.on = !st.on; chipOn.classList.toggle('on', st.on); if (!st.on && !underOf(it.name, st.left)) { st.refill = ''; rin.value = ''; } paint(); save();
+        } }, 'Đã làm mới');
+        row.insertBefore(chipOn, refBox);
+      }
+      row.paint = paint;
+      stockRefs.push(row);
+      paint();
+      return row;
     };
     const nameCol = (text, ex) => h('div', { class: 'name' }, h('span', { text }), ex.chip);
     const stockWrap = h('div', null, items.map(it => {
       const st = F.stock[it.name] = F.stock[it.name] || { left: '', refill: '', on: false };
-      const inp = h('input', { type: 'text', inputmode: 'decimal', autocomplete: 'off', value: st.left, 'aria-label': 'còn lại ' + it.name + (it.unit ? ' (' + it.unit + ')' : '') });
-      inp.addEventListener('input', () => { st.left = numIn(inp.value); inp.value = st.left; update(); });
-      const ex = expField(() => st.exp, v => { st.exp = v; }, it.name);
-      const row = h('div', { class: 'stock' },
-        nameCol(it.name, ex),
-        h('div', { class: 'mlbox' }, inp, unitTag(it.unit) || h('span', { class: 'unit' })),
-        ex.wrap);
-      if (evening) {
-        const refUnit = unitTag(it.unit);
-        const rin = h('input', { type: 'text', inputmode: 'decimal', placeholder: 'Lượng đã bổ sung', autocomplete: 'off', value: st.refill, style: 'max-width:180px' });
-        rin.addEventListener('input', () => { st.refill = numIn(rin.value); rin.value = st.refill; save(); });
-        const box = h('div', { class: 'refill', hidden: !st.on }, rin, refUnit);
-        const chip = h('button', { type: 'button', class: 'chip' + (st.on ? ' on' : ''), onclick: () => {
-          st.on = !st.on; chip.classList.toggle('on', st.on); box.hidden = !st.on; if (!st.on) { st.refill = ''; rin.value = ''; } save();
-        } }, 'Đã làm mới');
-        row.append(chip, box);
-      }
-      return row;
+      return stockRow(it, st, 's');
     }));
 
-    // ca tối: kiểm nguyên liệu chi tiết, chia theo nhóm (chủ quán sửa danh sách ở CaiDat cột O:Q)
-    const evItems = evening ? (c.evening || []) : [];
+    // ca tối (hoặc hôm nay đóng cửa sớm): kiểm nguyên liệu chi tiết, chia theo nhóm (chủ quán sửa danh sách ở tab MatHang)
+    const evItems = showDates ? (c.evening || []) : [];
     F.evening = F.evening || {};
     F.evExp = F.evExp || {};
+    F.evMeta = F.evMeta || {};
     const evWrap = h('div');
     if (evItems.length) {
       const groups = [...new Set(evItems.map(it => it.group))];
@@ -1644,14 +2151,57 @@
         evWrap.append(h('div', { class: 'evgroup', text: g }));
         evItems.filter(it => it.group === g).forEach(it => {
           if (F.evening[it.name] === undefined) F.evening[it.name] = '';
-          const inp = h('input', { type: 'text', inputmode: 'decimal', autocomplete: 'off', value: F.evening[it.name], 'aria-label': it.name + (it.unit ? ' (' + it.unit + ')' : '') });
-          inp.addEventListener('input', () => { const v = numIn(inp.value); F.evening[it.name] = v; inp.value = v; update(); });
-          const ex = expField(() => F.evExp[it.name], v => { F.evExp[it.name] = v; }, it.name);
-          evWrap.append(h('div', { class: 'stock' }, nameCol(it.name, ex),
-            h('div', { class: 'mlbox' }, inp, unitTag(it.unit) || h('span', { class: 'unit' })), ex.wrap));
+          const st = F.evMeta[it.name] = F.evMeta[it.name] || {};
+          st.left = F.evening[it.name];
+          st.exp = F.evExp[it.name] || st.exp || '';
+          evWrap.append(stockRow(it, st, 'e', v => { F.evening[it.name] = v; }));
         });
       });
     }
+    const syncEvExp = () => evItems.forEach(it => { const st = F.evMeta[it.name] || {}; F.evExp[it.name] = st.exp || ''; });
+
+    // bàn giao đẩy bán: chọn món ưu tiên giới thiệu (MatHang, cột Món dùng) và người nhận (cả ca sau / chọn người)
+    const sellWrap = h('div');
+    function drawSell() {
+      sellWrap.replaceChildren(...F.pushSell.map(x => h('div', { class: 'card', style: 'margin:8px 0' },
+        h('div', { class: 'row' }, h('div', { class: 'grow' }, h('div', { text: sellText(x) }),
+          h('div', { class: 'meta', text: (x.to.length ? 'cho ' + x.to.map(firstName).join(', ') : 'cho cả ca sau') + ' · ca sau chỉ cần bấm "Đã xong"' })),
+          h('button', { class: 'x', type: 'button', 'aria-label': 'xoá', onclick: () => { F.pushSell.splice(F.pushSell.indexOf(x), 1); drawSell(); stockRefs.forEach(r => r.paint()); save(); } }, ico('close'))))));
+    }
+    const sellText = x => `Đẩy bán ${x.item.toLocaleLowerCase('vi')} (hết hạn ${dmy(x.exp)})${x.dishes.length ? ' · ưu tiên: ' + x.dishes.join(', ') : ''}`;
+    function openPushSell(it, st, es, repaint) {
+      const r = ruleOf(it.name);
+      const dishes = (r && r.dishes) || [];
+      const pick = { dishes: dishes.slice(0, 2), mode: 'all', to: [] };
+      const dWrap = h('div', { class: 'chips', style: 'margin-top:0' });
+      const wWrap = h('div', { class: 'chips', style: 'margin-top:0' });
+      const pWrap = h('div', { class: 'chips' });
+      const draw = () => {
+        dWrap.replaceChildren(...(dishes.length ? dishes.map(d => h('button', { type: 'button', class: 'chip' + (pick.dishes.includes(d) ? ' on' : ''),
+          onclick: () => { pick.dishes = pick.dishes.includes(d) ? pick.dishes.filter(x => x !== d) : pick.dishes.concat(d); draw(); } }, d))
+          : [h('p', { class: 'hint', text: 'Chưa có món nào dùng nguyên liệu này. Chủ quán điền cột Món dùng ở tab MatHang.' })]));
+        wWrap.replaceChildren(h('button', { type: 'button', class: 'chip' + (pick.mode === 'all' ? ' on' : ''), onclick: () => { pick.mode = 'all'; pick.to = []; draw(); } }, 'Cả ca sau'),
+          h('button', { type: 'button', class: 'chip' + (pick.mode === 'pick' ? ' on' : ''), onclick: () => { pick.mode = 'pick'; draw(); } }, 'Chọn người'));
+        pWrap.hidden = pick.mode !== 'pick';
+        pWrap.replaceChildren(...staffNames.filter(n => n !== S.name).map(n => h('button', { type: 'button', class: 'chip' + (pick.to.includes(n) ? ' on' : ''),
+          onclick: () => { pick.to = pick.to.includes(n) ? pick.to.filter(x => x !== n) : pick.to.concat(n); draw(); } }, firstName(n))));
+        go.disabled = pick.mode === 'pick' && !pick.to.length;
+      };
+      const go = h('button', { class: 'btn', onclick: () => {
+        F.pushSell.push({ item: it.name, exp: es.exp, dishes: pick.dishes.slice(), to: pick.mode === 'pick' ? pick.to.slice() : [] });
+        drawSell(); repaint(); save(); close(); toast('Đã thêm việc đẩy bán vào phần giao việc cho ca sau');
+      } }, 'Bàn giao');
+      const close = openSheet('Bàn giao đẩy bán', h('div', null,
+        h('p', { class: 'hint', style: 'margin-top:0', text: `${it.name}${st.left !== '' ? ' · còn ' + st.left + (it.unit ? ' ' + it.unit : '') : ''} · hết hạn ${dmy(es.exp)}` }),
+        h('label', { class: 'f', text: 'Ưu tiên giới thiệu các món' }), dWrap,
+        h('label', { class: 'f', text: 'Giao cho' }), wWrap, pWrap, go));
+      draw();
+    }
+    // hôm nay đóng cửa sớm: bật tay ở ca trong ngày → thêm phần kiểm kê nguyên liệu của ca tối
+    const swEarly = h('span', { class: 'sw' + (early ? ' on' : ''), role: 'switch', 'aria-checked': String(early) });
+    const earlyRow = evening || ed ? '' : h('label', { class: 'swrow', style: 'margin-top:0', onclick: e => {
+      e.preventDefault(); F.early = !early; save().then(() => viewClosing(Object.assign({}, opt || {}, { again: true })));
+    } }, h('span', null, 'Hôm nay đóng cửa sớm', h('small', { text: 'Bật thì làm luôn phần kiểm kê nguyên liệu bên dưới' })), swEarly);
 
     // hủy: mỗi mục là 1 box, chọn Nguyên vật liệu hoặc Công cụ dụng cụ (cái); không có thì bỏ trống.
     // Nguyên liệu trùng tên món trong Sheet thì lấy đúng đơn vị của món đó, không thì chọn trong các đơn vị có ở Sheet.
@@ -1774,8 +2324,15 @@
         if (!(Number(x.amount) > 0)) out.push('số tiền chi ' + (nm || ''));
         if (!hasPhoto(store[x.k])) out.push('ảnh phiếu chi ' + (nm || ''));
       });
-      items.forEach(it => { if (F.stock[it.name].left === '' || F.stock[it.name].left === '.') out.push('tồn ' + it.name); });
-      evItems.forEach(it => { if (!String(F.evening[it.name] || '').length || F.evening[it.name] === '.') out.push(it.name); });
+      items.forEach(it => {
+        const st = F.stock[it.name];
+        if (st.left === '' || st.left === '.') out.push('tồn ' + it.name);
+        else if (underOf(it.name, st.left) && !(Number(st.refill) > 0) && String(st.why || '').trim().length < 3) out.push((st.whyOn ? 'lý do không làm thêm ' : 'lượng làm thêm ') + it.name);
+      });
+      evItems.forEach(it => {
+        if (!String(F.evening[it.name] || '').length || F.evening[it.name] === '.') out.push(it.name);
+        else if (underOf(it.name, F.evening[it.name]) && String((F.evMeta[it.name] || {}).why || '').trim().length < 3) out.push('lý do dưới định mức ' + it.name);
+      });
       F.discards.filter(huyStarted).forEach(d => {
         const nm = String(d.name || '').trim() || (d.kind === 'ccdc' ? 'dụng cụ' : 'nguyên liệu');
         if (!String(d.name || '').trim()) out.push('tên mục hủy');
@@ -1835,14 +2392,20 @@
           reason: F.reason,
           photos,
           expenses: F.expenses.filter(spendStarted).map(x => ({ name: x.name, group: x.group, amount: x.amount, note: x.note || '', photoId: store[x.k] && store[x.k].id || '' })),
-          stock: Object.fromEntries(items.map(it => [it.name, { left: F.stock[it.name].left, refill: evening && F.stock[it.name].on ? F.stock[it.name].refill : '', exp: F.stock[it.name].exp || '' }])),
+          stock: Object.fromEntries(items.map(it => { const st = F.stock[it.name], under = underOf(it.name, st.left);
+            return [it.name, { left: st.left, refill: (under && !st.whyOn) || (evening && st.on) ? st.refill : '', exp: st.exp || '', mfg: st.mfg || '',
+              why: under && st.whyOn ? st.why || '' : '' }]; })),
           evening: Object.fromEntries(evItems.map(it => [it.name, F.evening[it.name]])),
-          eveningExp: Object.fromEntries(evItems.map(it => [it.name, F.evExp[it.name] || ''])),
+          eveningExp: (syncEvExp(), Object.fromEntries(evItems.map(it => [it.name, F.evExp[it.name] || '']))),
+          eveningMfg: Object.fromEntries(evItems.map(it => [it.name, (F.evMeta[it.name] || {}).mfg || ''])),
+          eveningWhy: Object.fromEntries(evItems.map(it => [it.name, underOf(it.name, F.evening[it.name]) ? (F.evMeta[it.name] || {}).why || '' : ''])),
+          early,
           completed: ed ? [] : completedTasks(tasks, store),
           discards: F.discards.filter(huyStarted).map(d => ({ kind: d.kind, name: d.name, qty: d.qty, unit: d.kind === 'ccdc' ? 'cái' : (knownUnit(d.name) || d.unit || ''),
             reason: d.reason, photoId: store[d.k] && store[d.k].id || '' })),
           others: F.others.filter(o => o.text.trim()).map(o => ({ text: o.text, photoId: store[o.k] && store[o.k].id })),
-          handover: F.handover.filter(t => t.text.trim()).map(t => ({ text: t.text, to: t.to || [] })),
+          handover: F.handover.filter(t => t.text.trim()).map(t => ({ text: t.text, to: t.to || [] }))
+            .concat(F.pushSell.map(x => ({ text: sellText(x), to: x.to || [], noPhoto: true }))),
           incident: F.incident, note: F.note,
         };
         if (ed) payload.editOf = ed.editOf; else payload.slot = target.idx;
@@ -1868,6 +2431,7 @@
       h('p', { class: 'sub', text: ed ? `Bản gửi lúc ${hm(new Date(ed.rec.at))}. Sửa xong bấm gửi: bản trên Sheet được thay, tin Zalo ghi rõ là bản sửa.`
         : `Ca ${shift} · ${hm(now())}${target.late ? ' · gửi trễ sau mốc, vẫn tính ca ' + shift : ''}${saved.F ? ' · đã khôi phục bản nháp' : ''}` }),
       dupWarn,
+      earlyRow,
       h('h3', { text: 'Tiền theo iPOS' }),
       moneyField('ipRevenue', 'Tổng doanh thu'), moneyField('ipCash', 'Tiền mặt'), moneyField('ipBank', 'Chuyển khoản'),
       h('h3', { text: 'Tiền thực tế' }),
@@ -1890,13 +2454,13 @@
       h('h3', { text: 'Ảnh khu vực' }),
       h('div', { class: 'photos' }, c.areas.map(a => photoSlot(store, a, a, { required: true, onChange: update }))),
       h('h3', { text: 'Tồn nhanh' + (evening ? ' · ca tối' : '') }),
-      h('p', { class: 'hint', text: evening
-        ? 'Gõ lượng còn lại của từng món theo đơn vị ghi bên cạnh (số lẻ dùng dấu chấm, ví dụ 12.5). Ca tối kiểm hạn dùng: ghi ngày hết hạn của mẻ đang dùng, hết hạn thì hủy và ghi ở mục Hủy.'
-        : 'Gõ lượng còn lại của từng món theo đơn vị ghi bên cạnh. Ca trong ngày chỉ kiểm tồn nhanh, hạn dùng không bắt buộc (bấm "+ hạn dùng" nếu cần).' }),
+      h('p', { class: 'hint', text: (showDates
+        ? 'Gõ lượng còn lại của từng món theo đơn vị ghi bên cạnh (số lẻ dùng dấu chấm, ví dụ 12.5). Ghi ngày làm (hoặc ngày mở) của mẻ đang dùng, app tự tính hạn; hết hạn thì đưa vào mục Hủy.'
+        : 'Gõ lượng còn lại của từng món theo đơn vị ghi bên cạnh. Ca trong ngày không bắt buộc ghi ngày làm (bấm "+ ngày làm" nếu cần).') + (parHint ? ' ' + parHint : '') }),
       shelfLink(),
       stockWrap,
-      evItems.length ? [h('h3', { text: 'Kiểm nguyên liệu ca tối' }),
-        h('p', { class: 'hint', text: 'Cân hoặc nhìn vạch rồi gõ lượng còn lại theo đơn vị ghi bên cạnh, kèm hạn dùng (không bắt buộc).' }),
+      evItems.length ? [h('h3', { text: early ? 'Kiểm kê nguyên liệu' : 'Kiểm nguyên liệu ca tối' }),
+        h('p', { class: 'hint', text: 'Cân hoặc nhìn vạch rồi gõ lượng còn lại theo đơn vị ghi bên cạnh, kèm ngày làm (không bắt buộc).' }),
         evWrap] : null,
       h('h3', { text: 'Hủy' }),
       h('p', { class: 'hint', text: 'Nguyên vật liệu hỏng, hết hạn, pha lỗi… hoặc công cụ dụng cụ bị vỡ, hỏng. Mỗi món một box, không có thì bỏ qua.' }),
@@ -1910,12 +2474,12 @@
       tasks.length || !earlier.length ? taskList(tasks, store, update) : null,
       h('h3', { text: 'Việc khác đã làm' }), othersWrap,
       h('button', { class: 'add', type: 'button', onclick: () => { F.others.push({ text: '' }); drawOthers(); save(); } }, ico('add'), 'Thêm việc khác'),
-      h('h3', { text: 'Giao việc cho ca sau' }), handWrap,
+      h('h3', { text: 'Giao việc cho ca sau' }), sellWrap, handWrap,
       h('button', { class: 'add', type: 'button', onclick: () => { F.handover.push({ text: '', to: [] }); drawHand(); save(); } }, ico('add'), 'Thêm việc'),
       h('h3', { text: 'Sự cố' }), incident,
       h('h3', { text: 'Ghi chú' }), note,
       missing, submit, bar);
-    drawEx(); drawSpend(); drawHuy(); drawOthers(); drawHand(); update();
+    drawEx(); drawSpend(); drawHuy(); drawOthers(); drawHand(); drawSell(); update();
   }
 
   // ---------- gửi Zalo (2 bước, đã thử trên iPhone) ----------
@@ -2028,7 +2592,7 @@
     const dayLabel = d => { const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(d || ''); if (!m) return d || ''; const x = new Date(+m[1], m[2] - 1, +m[3]); return WD[x.getDay()] + ', ' + m[3] + '/' + m[2]; };
     // "đi trễ 205 phút" → "Đi trễ 3 giờ 25 phút"
     const flagText = t => { t = t.trim().replace(/(\d+) phút/g, (_, n) => dur(+n)); return t.charAt(0).toUpperCase() + t.slice(1); };
-    const ST = { 'đã duyệt': 'Đã duyệt', 'đã sửa': 'Đã sửa giờ', 'đã duyệt vào': 'Đã duyệt giờ vào', 'tự duyệt': 'Tự duyệt' };
+    const ST = { 'đã duyệt': 'Đã duyệt', 'đã sửa': 'Đã sửa giờ', 'đã duyệt vào': 'Đã duyệt giờ vào', 'tự duyệt': 'Tự duyệt', 'không duyệt': 'Không duyệt' };
     const timeInput = v => {
       const el = h('input', { type: 'time', value: v || '', class: 'tin' });
       el.get = () => el.value ? el.value.slice(0, 5) : '';
@@ -2113,8 +2677,29 @@
         try { await api('approve', { id: it.id, op: 'approve' }); done(review ? 'đã giữ nguyên' : onlyIn ? 'đã duyệt giờ vào' : 'đã duyệt'); }
         catch (e) { toast(e.message, true); okBtn.disabled = false; okBtn.replaceChildren(review ? 'Giữ nguyên' : onlyIn ? 'Duyệt giờ vào' : 'Duyệt'); }
       });
-      const act = missingTime ? null : h('div', { class: 'aact' }, okBtn,
-        h('button', { class: 'btn ghost', onclick: () => editMode(true) }, 'Sửa giờ'));
+      // không duyệt: bắt buộc lý do, lượt này không tính công, nhân viên nhận thông báo kèm lý do
+      const NO_REASONS = ['Không có mặt ở quán', 'Chấm hộ', 'Không có ca'];
+      const noPick = { r: '' };
+      const noText = h('textarea', { style: 'margin-top:8px;min-height:60px', placeholder: 'Ghi thêm (nếu cần)', maxlength: 300 });
+      const noChips = h('div', { class: 'chips' });
+      const noGo = h('button', { class: 'btn warnfill' }, 'Không duyệt lượt này');
+      const noWhy = () => [noPick.r, noText.value.trim()].filter(Boolean).join(' · ');
+      const drawNo = () => { noChips.replaceChildren(...NO_REASONS.map(r => h('button', { type: 'button', class: 'chip sm' + (noPick.r === r ? ' on' : ''),
+        onclick: () => { noPick.r = noPick.r === r ? '' : r; drawNo(); } }, r))); noGo.disabled = noWhy().length < 3; };
+      noText.addEventListener('input', drawNo);
+      noGo.addEventListener('click', async () => {
+        noGo.disabled = true; noGo.replaceChildren(h('span', { class: 'spin' }), 'đang gửi…');
+        try { await api('approve', { id: it.id, op: 'reject', reason: noWhy() }); done('không duyệt'); }
+        catch (e) { toast(e.message, true); noGo.textContent = 'Không duyệt lượt này'; drawNo(); }
+      });
+      const noForm = h('div', { class: 'aform', hidden: true },
+        h('label', { class: 'f', style: 'margin-top:0', text: 'Lý do không duyệt (bắt buộc)' }), noChips, noText,
+        h('p', { class: 'hint' }, 'Lượt này sẽ ', h('b', { text: 'không được tính công' }), `. ${firstName(it.name)} nhận thông báo kèm lý do.`),
+        noGo, h('button', { type: 'button', class: 'linkbtn quiet', onclick: () => { conceal(noForm); reveal(act); } }, 'Thôi'));
+      drawNo();
+      const noBtn = h('button', { type: 'button', class: 'linkbtn quiet nobtn', onclick: () => { conceal(act); if (!form.hidden && !missingTime) conceal(form); reveal(noForm); } }, 'Không duyệt');
+      const act = h('div', null, missingTime ? null : h('div', { class: 'aact' }, okBtn,
+        h('button', { class: 'btn ghost', onclick: () => editMode(true) }, onlyIn ? 'Sửa giờ vào' : 'Sửa giờ')), noBtn);
       const editMode = on => {
         if (on) { conceal(act); reveal(form); setTimeout(() => (onlyIn ? pIn : reason).focus({ preventScroll: true }), 260); }
         else { conceal(form); reveal(act); }
@@ -2158,9 +2743,10 @@
         flags.length || onTime ? h('div', { class: 'aflags' }, onTime ? h('span', { class: 'aflag ok', text: 'Đúng giờ' }) : null,
           flags.map(t => h('span', { class: 'aflag', text: flagText(t) }))) : null,
         h('div', { class: 'ptimes' + (onlyIn ? ' one' : '') }, sIn, sOut),
-        onlyIn ? h('p', { class: 'hint', text: 'Đang trong ca · giờ ra duyệt sau khi chấm ra' }) : null,
-        missingTime ? h('p', { class: 'hint', text: 'Thiếu giờ chấm: nhập giờ thực tế rồi lưu.' }) : act,
-        form].filter(Boolean));
+        it.note ? h('div', { class: 'quote-box' }, h('small', { text: 'Giải trình của ' + firstName(it.name) }), it.note) : null,
+        onlyIn ? h('p', { class: 'instate', text: `Đang trong ca. Giờ ra sẽ duyệt sau khi ${firstName(it.name)} chấm ra.` }) : null,
+        missingTime ? h('p', { class: 'hint', text: 'Thiếu giờ chấm: nhập giờ thực tế rồi lưu.' }) : null,
+        ...(missingTime ? [form, act, noForm] : [act, noForm, form])].filter(Boolean));
       return el;
     };
 
